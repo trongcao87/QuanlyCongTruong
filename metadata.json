@@ -1,0 +1,6 @@
+{
+  "name": "Công trường ảo",
+  "description": "Hệ thống chấm công GPS 4 mốc, bản đồ công trường trực tiếp và quản lý bảng công – tiền công cho ngành xây dựng.",
+  "requestFramePermissions": ["geolocation", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

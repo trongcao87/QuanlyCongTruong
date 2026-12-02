@@ -1,0 +1,1106 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Primitives & Helpers (Denial-of-Wallet ordered: Auth -> Static -> DB)
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'giasuqsonline@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'role', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.role in ['ADMIN', 'ACCOUNTANT', 'COMMANDER']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCompany(data) {
+      return data.keys().hasAll(['name', 'timezone', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'taxCode', 'timezone', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 150
+        && (!('taxCode' in data) || (data.taxCode is string && data.taxCode.size() <= 32))
+        && data.timezone is string && data.timezone.size() >= 3 && data.timezone.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSite(data) {
+      return data.keys().hasAll([
+          'companyId', 'code', 'name', 'status',
+          'centerLat', 'centerLng', 'radiusM', 'toleranceM',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'companyId', 'code', 'name', 'investor', 'address', 'status',
+          'startDate', 'endDate', 'commanderUserId', 'shiftTemplateId',
+          'centerLat', 'centerLng', 'radiusM', 'toleranceM',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.companyId)
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9_\\-]+$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 150
+        && (!('investor' in data) || (data.investor is string && data.investor.size() <= 150))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 300))
+        && data.status in ['DRAFT', 'ACTIVE', 'PAUSED', 'COMPLETED']
+        && (!('startDate' in data) || (data.startDate is string && data.startDate.size() <= 20))
+        && (!('endDate' in data) || (data.endDate is string && data.endDate.size() <= 20))
+        && (!('commanderUserId' in data) || (data.commanderUserId is string && data.commanderUserId.size() <= 128))
+        && (!('shiftTemplateId' in data) || (data.shiftTemplateId is string && data.shiftTemplateId.size() <= 128))
+        && data.centerLat is number && data.centerLat >= -90 && data.centerLat <= 90
+        && data.centerLng is number && data.centerLng >= -180 && data.centerLng <= 180
+        && data.radiusM is number && data.radiusM >= 20 && data.radiusM <= 10000
+        && data.toleranceM is number && data.toleranceM >= 0 && data.toleranceM <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidShiftTemplate(data) {
+      return data.keys().hasAll([
+          'name', 'amIn', 'amOut', 'pmIn', 'pmOut',
+          'lateToleranceMin', 'earlyToleranceMin', 'otStart',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'amIn', 'amOut', 'pmIn', 'pmOut',
+          'lateToleranceMin', 'earlyToleranceMin', 'otStart',
+          'absenceWarnWorkerMin', 'absenceAlertCommanderMin', 'absenceExplainThresholdMin',
+          'createdAt', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.amIn is string && data.amIn.size() == 5 && data.amIn.matches('^\\d{2}:\\d{2}$')
+        && data.amOut is string && data.amOut.size() == 5 && data.amOut.matches('^\\d{2}:\\d{2}$')
+        && data.pmIn is string && data.pmIn.size() == 5 && data.pmIn.matches('^\\d{2}:\\d{2}$')
+        && data.pmOut is string && data.pmOut.size() == 5 && data.pmOut.matches('^\\d{2}:\\d{2}$')
+        && data.otStart is string && data.otStart.size() == 5 && data.otStart.matches('^\\d{2}:\\d{2}$')
+        && data.lateToleranceMin is number && data.lateToleranceMin >= 0 && data.lateToleranceMin <= 120
+        && data.earlyToleranceMin is number && data.earlyToleranceMin >= 0 && data.earlyToleranceMin <= 120
+        && (!('absenceWarnWorkerMin' in data) || (data.absenceWarnWorkerMin is number && data.absenceWarnWorkerMin >= 1 && data.absenceWarnWorkerMin <= 240))
+        && (!('absenceAlertCommanderMin' in data) || (data.absenceAlertCommanderMin is number && data.absenceAlertCommanderMin >= 1 && data.absenceAlertCommanderMin <= 240))
+        && (!('absenceExplainThresholdMin' in data) || (data.absenceExplainThresholdMin is number && data.absenceExplainThresholdMin >= 1 && data.absenceExplainThresholdMin <= 480))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeam(data) {
+      return data.keys().hasAll(['siteId', 'name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['siteId', 'name', 'leaderUserId', 'tradeFocus', 'createdAt', 'updatedAt'])
+        && isValidId(data.siteId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && (!('leaderUserId' in data) || (data.leaderUserId is string && data.leaderUserId.size() <= 128))
+        && (!('tradeFocus' in data) || (data.tradeFocus is string && data.tradeFocus.size() <= 100))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserWorkProfile(data) {
+      return data.keys().hasAll(['employeeCode', 'fullName', 'role', 'siteId', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerUid', 'employeeCode', 'fullName', 'role', 'siteId', 'teamId',
+          'trade', 'status', 'dailyRate', 'dailyAllowance', 'customOtHourlyRate',
+          'mustChangePin', 'deviceBound', 'createdAt', 'updatedAt'
+        ])
+        && (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128))
+        && data.employeeCode is string && data.employeeCode.size() >= 2 && data.employeeCode.size() <= 32 && data.employeeCode.matches('^[A-Z0-9_\\-]+$')
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
+        && data.role in ['WORKER', 'ENGINEER', 'TEAM_LEADER', 'COMMANDER', 'ACCOUNTANT', 'ADMIN']
+        && data.siteId is string && data.siteId.size() <= 128
+        && (!('teamId' in data) || (data.teamId is string && data.teamId.size() <= 128))
+        && (!('trade' in data) || (data.trade is string && data.trade.size() <= 80))
+        && data.status in ['ACTIVE', 'LOCKED']
+        && (!('dailyRate' in data) || (data.dailyRate is number && data.dailyRate >= 0 && data.dailyRate <= 50000000))
+        && (!('dailyAllowance' in data) || (data.dailyAllowance is number && data.dailyAllowance >= 0 && data.dailyAllowance <= 10000000))
+        && (!('customOtHourlyRate' in data) || (data.customOtHourlyRate is number && data.customOtHourlyRate >= 0 && data.customOtHourlyRate <= 5000000))
+        && (!('mustChangePin' in data) || data.mustChangePin is bool)
+        && (!('deviceBound' in data) || data.deviceBound is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivatePii(data) {
+      return data.keys().hasAll(['phone', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'phone', 'address', 'cccdMasked', 'bankAccountMasked', 'emergencyContact', 'updatedAt'])
+        && (!('ownerUid' in data) || (data.ownerUid is string && data.ownerUid.size() <= 128))
+        && data.phone is string && data.phone.size() == 10 && data.phone.matches('^0\\d{9}$')
+        && (!('address' in data) || (data.address is string && data.address.size() <= 250))
+        && (!('cccdMasked' in data) || (data.cccdMasked is string && data.cccdMasked.size() <= 32))
+        && (!('bankAccountMasked' in data) || (data.bankAccountMasked is string && data.bankAccountMasked.size() <= 40))
+        && (!('emergencyContact' in data) || (data.emergencyContact is string && data.emergencyContact.size() <= 120))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHoliday(data) {
+      return data.keys().hasAll(['date', 'name', 'type', 'year', 'createdAt'])
+        && data.keys().hasOnly(['date', 'name', 'type', 'scopeSiteId', 'year', 'note', 'createdAt'])
+        && data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.type in ['HOLIDAY', 'COMPENSATORY', 'MAKEUP_WORKDAY']
+        && (!('scopeSiteId' in data) || (data.scopeSiteId is string && data.scopeSiteId.size() <= 128))
+        && data.year is number && data.year >= 2020 && data.year <= 2100
+        && (!('note' in data) || (data.note is string && data.note.size() <= 200))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidConsentRecord(data) {
+      return data.keys().hasAll(['userId', 'purpose', 'version', 'accepted', 'acceptedAt'])
+        && data.keys().hasOnly(['userId', 'purpose', 'version', 'accepted', 'acceptedAt'])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.purpose is string && data.purpose.size() >= 2 && data.purpose.size() <= 150
+        && data.version is string && data.version.size() >= 1 && data.version.size() <= 32
+        && data.accepted is bool && data.accepted == true
+        && data.acceptedAt is timestamp && data.acceptedAt == request.time;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'actorName', 'actorRole', 'action', 'entity', 'entityId', 'summary', 'at'])
+        && data.keys().hasOnly(['actorUid', 'actorName', 'actorRole', 'action', 'entity', 'entityId', 'summary', 'siteId', 'at'])
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && data.actorRole in ['WORKER', 'ENGINEER', 'TEAM_LEADER', 'COMMANDER', 'ACCOUNTANT', 'ADMIN']
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 80
+        && data.entity is string && data.entity.size() >= 2 && data.entity.size() <= 64
+        && data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128
+        && data.summary is string && data.summary.size() <= 400
+        && (!('siteId' in data) || (data.siteId is string && data.siteId.size() <= 128))
+        && data.at is timestamp && data.at == request.time;
+    }
+
+    function isValidOtPolicy(data) {
+      return data.keys().hasAll([
+          'siteId', 'hoursPerWorkday', 'roundUnitMinutes',
+          'weekdayMultiplier', 'weekendMultiplier', 'holidayMultiplier', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'siteId', 'hoursPerWorkday', 'roundUnitMinutes',
+          'weekdayMultiplier', 'weekendMultiplier', 'holidayMultiplier', 'updatedAt'
+        ])
+        && isValidId(data.siteId)
+        && data.hoursPerWorkday is number && data.hoursPerWorkday >= 4 && data.hoursPerWorkday <= 12
+        && data.roundUnitMinutes is number && data.roundUnitMinutes >= 5 && data.roundUnitMinutes <= 60
+        && data.weekdayMultiplier is number && data.weekdayMultiplier >= 1.0 && data.weekdayMultiplier <= 5.0
+        && data.weekendMultiplier is number && data.weekendMultiplier >= 1.0 && data.weekendMultiplier <= 5.0
+        && data.holidayMultiplier is number && data.holidayMultiplier >= 1.0 && data.holidayMultiplier <= 5.0
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOtOrder(data) {
+      return data.keys().hasAll([
+          'siteId', 'workerId', 'date', 'fromTime', 'toTime',
+          'dayType', 'reason', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'siteId', 'teamId', 'workerId', 'date', 'fromTime', 'toTime',
+          'dayType', 'reason', 'status', 'approvedByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.siteId)
+        && (!('teamId' in data) || (data.teamId is string && data.teamId.size() <= 128))
+        && isValidId(data.workerId)
+        && data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.fromTime is string && data.fromTime.size() == 5 && data.fromTime.matches('^\\d{2}:\\d{2}$')
+        && data.toTime is string && data.toTime.size() == 5 && data.toTime.matches('^\\d{2}:\\d{2}$')
+        && data.dayType in ['WEEKDAY', 'WEEKEND', 'HOLIDAY']
+        && data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 300
+        && data.status in ['PENDING', 'APPROVED', 'REJECTED']
+        && (!('approvedByName' in data) || (data.approvedByName is string && data.approvedByName.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidManagementAccount(data) {
+      return data.keys().hasAll([
+          'employeeCode', 'fullName', 'email', 'phone', 'role', 'status',
+          'allSitesAccess', 'assignedSiteIds', 'permissions', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'employeeCode', 'fullName', 'email', 'phone', 'role', 'status',
+          'allSitesAccess', 'assignedSiteIds', 'permissions', 'note', 'createdAt', 'updatedAt'
+        ])
+        && data.employeeCode is string && data.employeeCode.size() >= 2 && data.employeeCode.size() <= 32 && data.employeeCode.matches('^[A-Z0-9_\\-]+$')
+        && data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+        && data.phone is string && data.phone.size() == 10 && data.phone.matches('^0\\d{9}$')
+        && data.role in ['ADMIN', 'ACCOUNTANT', 'COMMANDER', 'ENGINEER', 'TEAM_LEADER']
+        && data.status in ['ACTIVE', 'LOCKED']
+        && data.allSitesAccess is bool
+        && data.assignedSiteIds is list && data.assignedSiteIds.size() <= 50
+        && data.permissions is list && data.permissions.size() <= 20
+        && (!('note' in data) || (data.note is string && data.note.size() <= 250))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSiteZone(data) {
+      return data.keys().hasAll([
+          'siteId', 'name', 'zoneType', 'shape',
+          'centerLat', 'centerLng', 'radiusM', 'toleranceM',
+          'areaM2', 'perimeterM', 'version', 'status', 'effectiveFrom', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'siteId', 'name', 'zoneType', 'shape', 'polygonJson',
+          'centerLat', 'centerLng', 'radiusM', 'toleranceM',
+          'areaM2', 'perimeterM', 'version', 'status', 'effectiveFrom', 'updatedAt'
+        ])
+        && isValidId(data.siteId)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 150
+        && data.zoneType in ['WORK', 'CAMP', 'YARD']
+        && data.shape in ['POLYGON', 'CIRCLE']
+        && (!('polygonJson' in data) || (data.polygonJson is string && data.polygonJson.size() <= 20000))
+        && data.centerLat is number && data.centerLat >= -90 && data.centerLat <= 90
+        && data.centerLng is number && data.centerLng >= -180 && data.centerLng <= 180
+        && data.radiusM is number && data.radiusM >= 10 && data.radiusM <= 10000
+        && data.toleranceM is number && data.toleranceM >= 0 && data.toleranceM <= 200
+        && data.areaM2 is number && data.areaM2 >= 0 && data.areaM2 <= 500000000
+        && data.perimeterM is number && data.perimeterM >= 0 && data.perimeterM <= 1000000
+        && data.version is number && data.version >= 1 && data.version <= 1000
+        && data.status in ['DRAFT', 'ACTIVE']
+        && data.effectiveFrom is string && data.effectiveFrom.size() <= 20
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttendanceEvent(data) {
+      return data.keys().hasAll([
+          'clientEventId', 'siteId', 'workerId', 'workerName',
+          'date', 'slot', 'timeStr', 'source',
+          'lat', 'lng', 'accuracyM', 'distanceToEdgeM',
+          'insideZone', 'insideTolerance', 'isMocked', 'recordedAt'
+        ])
+        && data.keys().hasOnly([
+          'clientEventId', 'siteId', 'workerId', 'workerName',
+          'date', 'slot', 'timeStr', 'source',
+          'lat', 'lng', 'accuracyM', 'distanceToEdgeM',
+          'insideZone', 'insideTolerance', 'isMocked', 'note', 'recordedAt'
+        ])
+        && data.clientEventId is string && data.clientEventId.size() >= 4 && data.clientEventId.size() <= 128
+        && isValidId(data.siteId)
+        && isValidId(data.workerId)
+        && data.workerName is string && data.workerName.size() >= 1 && data.workerName.size() <= 120
+        && data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.slot in ['AM_IN', 'AM_OUT', 'PM_IN', 'PM_OUT']
+        && data.timeStr is string && data.timeStr.size() == 5 && data.timeStr.matches('^\\d{2}:\\d{2}$')
+        && data.source in ['AUTO_GPS', 'ONE_TAP', 'OFFLINE_SYNC']
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && data.accuracyM is number && data.accuracyM >= 0 && data.accuracyM <= 5000
+        && data.distanceToEdgeM is number && data.distanceToEdgeM >= 0 && data.distanceToEdgeM <= 1000000
+        && data.insideZone is bool
+        && data.insideTolerance is bool
+        && data.isMocked is bool
+        && (!('note' in data) || (data.note is string && data.note.size() <= 250))
+        && data.recordedAt is timestamp && data.recordedAt == request.time;
+    }
+
+    function isValidImportBatch(data) {
+      return data.keys().hasAll([
+          'siteId', 'fileName', 'importedByName',
+          'createdCount', 'updatedCount', 'errorCount', 'skippedCount', 'reverted', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'siteId', 'fileName', 'importedByName',
+          'createdCount', 'updatedCount', 'errorCount', 'skippedCount', 'reverted', 'createdAt'
+        ])
+        && isValidId(data.siteId)
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+        && data.importedByName is string && data.importedByName.size() >= 1 && data.importedByName.size() <= 120
+        && data.createdCount is number && data.createdCount >= 0 && data.createdCount <= 10000
+        && data.updatedCount is number && data.updatedCount >= 0 && data.updatedCount <= 10000
+        && data.errorCount is number && data.errorCount >= 0 && data.errorCount <= 10000
+        && data.skippedCount is number && data.skippedCount >= 0 && data.skippedCount <= 10000
+        && data.reverted is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWorkerLocation(data) {
+      return data.keys().hasAll([
+          'workerId', 'workerName', 'employeeCode', 'role', 'siteId',
+          'lat', 'lng', 'accuracyM', 'distanceToEdgeM', 'presenceState',
+          'minutesSinceUpdate', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workerId', 'workerName', 'employeeCode', 'role', 'siteId',
+          'teamId', 'trade', 'lat', 'lng', 'accuracyM', 'distanceToEdgeM',
+          'presenceState', 'minutesSinceUpdate', 'batteryPct', 'note', 'updatedAt'
+        ])
+        && isValidId(data.workerId)
+        && data.workerName is string && data.workerName.size() >= 1 && data.workerName.size() <= 120
+        && data.employeeCode is string && data.employeeCode.size() >= 2 && data.employeeCode.size() <= 32 && data.employeeCode.matches('^[A-Z0-9_\\-]+$')
+        && data.role in ['WORKER', 'ENGINEER', 'TEAM_LEADER', 'COMMANDER', 'ACCOUNTANT', 'ADMIN']
+        && isValidId(data.siteId)
+        && (!('teamId' in data) || (data.teamId is string && data.teamId.size() <= 128))
+        && (!('trade' in data) || (data.trade is string && data.trade.size() <= 100))
+        && data.lat is number && data.lat >= -90 && data.lat <= 90
+        && data.lng is number && data.lng >= -180 && data.lng <= 180
+        && data.accuracyM is number && data.accuracyM >= 0 && data.accuracyM <= 5000
+        && data.distanceToEdgeM is number && data.distanceToEdgeM >= 0 && data.distanceToEdgeM <= 1000000
+        && data.presenceState in ['IN_ZONE', 'TOLERANCE', 'OUT_OF_ZONE', 'GPS_LOST', 'NOT_ARRIVED']
+        && data.minutesSinceUpdate is number && data.minutesSinceUpdate >= 0 && data.minutesSinceUpdate <= 10000
+        && (!('batteryPct' in data) || (data.batteryPct is number && data.batteryPct >= 0 && data.batteryPct <= 100))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 250))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExplanationRequest(data) {
+      return data.keys().hasAll([
+          'siteId', 'workerId', 'workerName', 'employeeCode', 'date',
+          'category', 'reasonTemplate', 'detail', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'siteId', 'teamId', 'workerId', 'workerName', 'employeeCode', 'date',
+          'missingSlot', 'category', 'reasonTemplate', 'detail', 'requestedTimeStr',
+          'voiceNoteLabel', 'status', 'level1ByName', 'level1Note',
+          'finalByName', 'finalNote', 'rejectReason', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.siteId)
+        && (!('teamId' in data) || (data.teamId is string && data.teamId.size() <= 128))
+        && isValidId(data.workerId)
+        && data.workerName is string && data.workerName.size() >= 1 && data.workerName.size() <= 120
+        && data.employeeCode is string && data.employeeCode.size() >= 2 && data.employeeCode.size() <= 32 && data.employeeCode.matches('^[A-Z0-9_\\-]+$')
+        && data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('missingSlot' in data) || data.missingSlot in ['AM_IN', 'AM_OUT', 'PM_IN', 'PM_OUT'])
+        && data.category in ['FORGOT_PUNCH', 'GPS_SIGNAL_LOSS', 'OUTSIDE_ERRAND', 'DEVICE_ISSUE', 'WEATHER_SAFETY']
+        && data.reasonTemplate is string && data.reasonTemplate.size() >= 2 && data.reasonTemplate.size() <= 200
+        && data.detail is string && data.detail.size() >= 2 && data.detail.size() <= 500
+        && (!('requestedTimeStr' in data) || (data.requestedTimeStr is string && data.requestedTimeStr.size() == 5 && data.requestedTimeStr.matches('^\\d{2}:\\d{2}$')))
+        && (!('voiceNoteLabel' in data) || (data.voiceNoteLabel is string && data.voiceNoteLabel.size() <= 100))
+        && data.status in ['PENDING_L1', 'APPROVED_L1', 'APPROVED_FINAL', 'REJECTED']
+        && (!('level1ByName' in data) || (data.level1ByName is string && data.level1ByName.size() <= 120))
+        && (!('level1Note' in data) || (data.level1Note is string && data.level1Note.size() <= 300))
+        && (!('finalByName' in data) || (data.finalByName is string && data.finalByName.size() <= 120))
+        && (!('finalNote' in data) || (data.finalNote is string && data.finalNote.size() <= 300))
+        && (!('rejectReason' in data) || (data.rejectReason is string && data.rejectReason.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaveRequest(data) {
+      return data.keys().hasAll([
+          'siteId', 'workerId', 'workerName', 'employeeCode',
+          'leaveType', 'fromDate', 'toDate', 'totalDays', 'reason',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'siteId', 'teamId', 'workerId', 'workerName', 'employeeCode',
+          'leaveType', 'fromDate', 'toDate', 'halfDay', 'totalDays', 'reason',
+          'status', 'level1ByName', 'level1Note',
+          'finalByName', 'finalNote', 'rejectReason', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.siteId)
+        && (!('teamId' in data) || (data.teamId is string && data.teamId.size() <= 128))
+        && isValidId(data.workerId)
+        && data.workerName is string && data.workerName.size() >= 1 && data.workerName.size() <= 120
+        && data.employeeCode is string && data.employeeCode.size() >= 2 && data.employeeCode.size() <= 32 && data.employeeCode.matches('^[A-Z0-9_\\-]+$')
+        && data.leaveType in ['ANNUAL_PAID', 'UNPAID', 'SICK_PAID']
+        && data.fromDate is string && data.fromDate.size() == 10 && data.fromDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.toDate is string && data.toDate.size() == 10 && data.toDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('halfDay' in data) || data.halfDay in ['FULL', 'AM', 'PM'])
+        && data.totalDays is number && data.totalDays >= 0.5 && data.totalDays <= 60
+        && data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 400
+        && data.status in ['PENDING_L1', 'APPROVED_L1', 'APPROVED_FINAL', 'REJECTED']
+        && (!('level1ByName' in data) || (data.level1ByName is string && data.level1ByName.size() <= 120))
+        && (!('level1Note' in data) || (data.level1Note is string && data.level1Note.size() <= 300))
+        && (!('finalByName' in data) || (data.finalByName is string && data.finalByName.size() <= 120))
+        && (!('finalNote' in data) || (data.finalNote is string && data.finalNote.size() <= 300))
+        && (!('rejectReason' in data) || (data.rejectReason is string && data.rejectReason.size() <= 300))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaveBalance(data) {
+      return data.keys().hasAll([
+          'workerId', 'year', 'annualEntitlementDays', 'usedDays', 'pendingDays', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workerId', 'year', 'annualEntitlementDays', 'usedDays', 'pendingDays', 'updatedAt'
+        ])
+        && isValidId(data.workerId)
+        && data.year is number && data.year >= 2020 && data.year <= 2100
+        && data.annualEntitlementDays is number && data.annualEntitlementDays >= 0 && data.annualEntitlementDays <= 60
+        && data.usedDays is number && data.usedDays >= 0 && data.usedDays <= 60
+        && data.pendingDays is number && data.pendingDays >= 0 && data.pendingDays <= 60
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppNotification(data) {
+      return data.keys().hasAll([
+          'siteId', 'targetUserId', 'title', 'body', 'category', 'read', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'siteId', 'targetUserId', 'title', 'body', 'category', 'read', 'relatedEntityId', 'createdAt'
+        ])
+        && isValidId(data.siteId)
+        && data.targetUserId is string && data.targetUserId.size() >= 1 && data.targetUserId.size() <= 128
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 180
+        && data.body is string && data.body.size() >= 2 && data.body.size() <= 500
+        && data.category in ['APPROVAL', 'ABSENCE_ALERT', 'OT_ORDER', 'ATTENDANCE', 'SYSTEM']
+        && data.read is bool
+        && (!('relatedEntityId' in data) || (data.relatedEntityId is string && data.relatedEntityId.size() <= 128))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidWageRateHistory(data) {
+      return data.keys().hasAll([
+          'workerId', 'siteId', 'effectiveFrom', 'dailyRate', 'dailyAllowance', 'createdByName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'workerId', 'siteId', 'effectiveFrom', 'dailyRate', 'dailyAllowance',
+          'customOtHourlyRate', 'note', 'createdByName', 'createdAt'
+        ])
+        && isValidId(data.workerId)
+        && isValidId(data.siteId)
+        && data.effectiveFrom is string && data.effectiveFrom.size() == 10 && data.effectiveFrom.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.dailyRate is number && data.dailyRate >= 0 && data.dailyRate <= 50000000
+        && data.dailyAllowance is number && data.dailyAllowance >= 0 && data.dailyAllowance <= 10000000
+        && (!('customOtHourlyRate' in data) || (data.customOtHourlyRate is number && data.customOtHourlyRate >= 0 && data.customOtHourlyRate <= 5000000))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 300))
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTimesheetOverride(data) {
+      return data.keys().hasAll([
+          'siteId', 'workerId', 'date', 'symbol', 'workUnits', 'reason', 'editedByName', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'siteId', 'workerId', 'date', 'symbol', 'workUnits', 'reason', 'editedByName', 'updatedAt'
+        ])
+        && isValidId(data.siteId)
+        && isValidId(data.workerId)
+        && data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.symbol in ['X', 'X/2', 'P', 'L', 'KL', 'V', '?', 'TC']
+        && data.workUnits is number && data.workUnits >= 0 && data.workUnits <= 1.0
+        && data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 400
+        && data.editedByName is string && data.editedByName.size() >= 1 && data.editedByName.size() <= 120
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayrollAdjustment(data) {
+      return data.keys().hasAll([
+          'siteId', 'workerId', 'monthKey', 'type', 'title', 'amount', 'date', 'createdByName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'siteId', 'workerId', 'monthKey', 'type', 'title', 'amount', 'date', 'note', 'createdByName', 'createdAt'
+        ])
+        && isValidId(data.siteId)
+        && isValidId(data.workerId)
+        && data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^\\d{4}-\\d{2}$')
+        && data.type in ['ALLOWANCE', 'BONUS', 'ADVANCE', 'DEDUCTION']
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 200
+        && data.amount is number && data.amount >= 0 && data.amount <= 500000000
+        && data.date is string && data.date.size() == 10 && data.date.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('note' in data) || (data.note is string && data.note.size() <= 300))
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPayrollPeriod(data) {
+      return data.keys().hasAll(['siteId', 'monthKey', 'status', 'updatedAt'])
+        && data.keys().hasOnly([
+          'siteId', 'monthKey', 'status', 'lockedByName', 'unlockedByName', 'unlockReason', 'updatedAt'
+        ])
+        && isValidId(data.siteId)
+        && data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^\\d{4}-\\d{2}$')
+        && data.status in ['OPEN', 'LOCKED']
+        && (!('lockedByName' in data) || (data.lockedByName is string && data.lockedByName.size() <= 120))
+        && (!('unlockedByName' in data) || (data.unlockedByName is string && data.unlockedByName.size() <= 120))
+        && (!('unlockReason' in data) || (data.unlockReason is string && data.unlockReason.size() <= 300))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkerDocument(data) {
+      return data.keys().hasAll([
+          'siteId', 'workerId', 'workerName', 'employeeCode', 'docType',
+          'title', 'documentNumberMasked', 'issuedDate', 'uploadedByName', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'siteId', 'workerId', 'workerName', 'employeeCode', 'docType',
+          'title', 'documentNumberMasked', 'encryptedValue', 'issuedDate', 'expiryDate',
+          'issuer', 'contractType', 'bankName', 'bankAccountMasked', 'verifiedByName',
+          'uploadedByName', 'createdAt'
+        ])
+        && isValidId(data.siteId)
+        && isValidId(data.workerId)
+        && data.workerName is string && data.workerName.size() >= 1 && data.workerName.size() <= 120
+        && data.employeeCode is string && data.employeeCode.size() >= 2 && data.employeeCode.size() <= 32 && data.employeeCode.matches('^[A-Z0-9_\\-]+$')
+        && data.docType in ['CCCD_FRONT', 'CCCD_BACK', 'LABOR_CONTRACT', 'SAFETY_CERT', 'HEALTH_CERT']
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 180
+        && data.documentNumberMasked is string && data.documentNumberMasked.size() >= 2 && data.documentNumberMasked.size() <= 64
+        && (!('encryptedValue' in data) || (data.encryptedValue is string && data.encryptedValue.size() <= 600))
+        && data.issuedDate is string && data.issuedDate.size() == 10 && data.issuedDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() == 10 && data.expiryDate.matches('^\\d{4}-\\d{2}-\\d{2}$')))
+        && (!('issuer' in data) || (data.issuer is string && data.issuer.size() <= 180))
+        && (!('contractType' in data) || data.contractType in ['PROBATION', 'FIXED_TERM', 'SEASONAL', 'INDEFINITE'])
+        && (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 120))
+        && (!('bankAccountMasked' in data) || (data.bankAccountMasked is string && data.bankAccountMasked.size() <= 40))
+        && (!('verifiedByName' in data) || (data.verifiedByName is string && data.verifiedByName.size() <= 120))
+        && data.uploadedByName is string && data.uploadedByName.size() >= 1 && data.uploadedByName.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBroadcastMessage(data) {
+      return data.keys().hasAll([
+          'siteId', 'targetScope', 'targetLabel', 'priority',
+          'title', 'body', 'recipientCount', 'readCount',
+          'sentByName', 'sentByRole', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'siteId', 'targetScope', 'targetTeamId', 'targetWorkerId', 'targetLabel',
+          'priority', 'title', 'body', 'recipientCount', 'readCount',
+          'sentByName', 'sentByRole', 'createdAt'
+        ])
+        && isValidId(data.siteId)
+        && data.targetScope in ['SITE', 'TEAM', 'WORKER']
+        && (!('targetTeamId' in data) || (data.targetTeamId is string && data.targetTeamId.size() <= 128))
+        && (!('targetWorkerId' in data) || (data.targetWorkerId is string && data.targetWorkerId.size() <= 128))
+        && data.targetLabel is string && data.targetLabel.size() >= 1 && data.targetLabel.size() <= 160
+        && data.priority in ['INFO', 'WARNING', 'URGENT']
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 180
+        && data.body is string && data.body.size() >= 2 && data.body.size() <= 1000
+        && data.recipientCount is number && data.recipientCount >= 0 && data.recipientCount <= 50000
+        && data.readCount is number && data.readCount >= 0 && data.readCount <= 50000
+        && data.sentByName is string && data.sentByName.size() >= 1 && data.sentByName.size() <= 120
+        && data.sentByRole in ['WORKER', 'ENGINEER', 'TEAM_LEADER', 'COMMANDER', 'ACCOUNTANT', 'ADMIN']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDeviceBinding(data) {
+      return data.keys().hasAll([
+          'workerId', 'siteId', 'employeeCode', 'workerName',
+          'deviceBound', 'deviceLabel', 'osVersion', 'failedPinAttempts', 'pinLocked', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'workerId', 'siteId', 'employeeCode', 'workerName',
+          'deviceBound', 'deviceId', 'deviceLabel', 'osVersion', 'failedPinAttempts', 'pinLocked', 'updatedAt'
+        ])
+        && isValidId(data.workerId)
+        && isValidId(data.siteId)
+        && data.employeeCode is string && data.employeeCode.size() >= 2 && data.employeeCode.size() <= 32 && data.employeeCode.matches('^[A-Z0-9_\\-]+$')
+        && data.workerName is string && data.workerName.size() >= 1 && data.workerName.size() <= 120
+        && data.deviceBound is bool
+        && (!('deviceId' in data) || (data.deviceId is string && data.deviceId.size() <= 128))
+        && data.deviceLabel is string && data.deviceLabel.size() <= 120
+        && data.osVersion is string && data.osVersion.size() <= 80
+        && data.failedPinAttempts is number && data.failedPinAttempts >= 0 && data.failedPinAttempts <= 50
+        && data.pinLocked is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSecurityFlag(data) {
+      return data.keys().hasAll([
+          'siteId', 'workerId', 'workerName', 'employeeCode',
+          'flagType', 'severity', 'detail', 'resolved', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'siteId', 'workerId', 'workerName', 'employeeCode',
+          'flagType', 'severity', 'detail', 'speedKmh', 'distanceToEdgeM', 'resolved', 'createdAt'
+        ])
+        && isValidId(data.siteId)
+        && isValidId(data.workerId)
+        && data.workerName is string && data.workerName.size() >= 1 && data.workerName.size() <= 120
+        && data.employeeCode is string && data.employeeCode.size() >= 2 && data.employeeCode.size() <= 32 && data.employeeCode.matches('^[A-Z0-9_\\-]+$')
+        && data.flagType in ['MOCK_GPS', 'TELEPORT_SPEED', 'DEVICE_MISMATCH', 'OUTSIDE_PUNCH', 'PIN_LOCKOUT']
+        && data.severity in ['HIGH', 'MEDIUM']
+        && data.detail is string && data.detail.size() >= 2 && data.detail.size() <= 500
+        && (!('speedKmh' in data) || (data.speedKmh is number && data.speedKmh >= 0 && data.speedKmh <= 20000))
+        && (!('distanceToEdgeM' in data) || (data.distanceToEdgeM is number && data.distanceToEdgeM >= 0 && data.distanceToEdgeM <= 10000000))
+        && data.resolved is bool
+        && data.createdAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+    match /admins/{adminUid} {
+      allow get: if isVerified() && isValidId(adminUid) && (request.auth.uid == adminUid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(adminUid) && isValidAdminRecord(incoming())
+        && incoming().uid == adminUid
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if false;
+      allow delete: if isValidId(adminUid) && isBootstrappedAdmin();
+    }
+
+    match /companies/{companyId} {
+      allow get: if isVerified() && isValidId(companyId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(companyId) && isValidCompany(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(companyId) && isValidCompany(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'taxCode', 'timezone', 'updatedAt'])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    match /sites/{siteId} {
+      allow get: if isVerified() && isValidId(siteId) && (isAdmin() || existing().status == 'ACTIVE');
+      allow list: if isAdmin() || (isVerified() && resource.data.status == 'ACTIVE');
+      allow create: if isValidId(siteId) && isValidSite(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && exists(/databases/$(database)/documents/companies/$(incoming().companyId));
+      allow update: if isValidId(siteId) && isValidSite(incoming())
+        && incoming().companyId == existing().companyId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'code', 'name', 'investor', 'address', 'status',
+          'startDate', 'endDate', 'commanderUserId', 'shiftTemplateId',
+          'centerLat', 'centerLng', 'radiusM', 'toleranceM', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    match /shift_templates/{shiftId} {
+      allow get: if isVerified() && isValidId(shiftId);
+      allow list: if isAdmin() || (isVerified() && resource.data.lateToleranceMin >= 0);
+      allow create: if isValidId(shiftId) && isValidShiftTemplate(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(shiftId) && isValidShiftTemplate(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'amIn', 'amOut', 'pmIn', 'pmOut',
+          'lateToleranceMin', 'earlyToleranceMin', 'otStart',
+          'absenceWarnWorkerMin', 'absenceAlertCommanderMin', 'absenceExplainThresholdMin', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    match /teams/{teamId} {
+      allow get: if isVerified() && isValidId(teamId);
+      allow list: if isAdmin() || (isVerified() && resource.data.siteId is string);
+      allow create: if isValidId(teamId) && isValidTeam(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin()
+        && exists(/databases/$(database)/documents/sites/$(incoming().siteId));
+      allow update: if isValidId(teamId) && isValidTeam(incoming())
+        && incoming().siteId == existing().siteId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'leaderUserId', 'tradeFocus', 'updatedAt'])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && (isAdmin() || existing().ownerUid == request.auth.uid);
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(userId) && isValidUserWorkProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(userId) && isValidUserWorkProfile(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'ownerUid', 'fullName', 'role', 'siteId', 'teamId', 'trade',
+            'status', 'dailyRate', 'dailyAllowance', 'customOtHourlyRate', 'mustChangePin', 'deviceBound', 'updatedAt'
+          ]))
+          || (
+            isVerified()
+            && existing().ownerUid == request.auth.uid
+            && incoming().ownerUid == existing().ownerUid
+            && incoming().role == existing().role
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly(['mustChangePin', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+
+      // Split Collection: Strictly Isolated PII
+      match /private/{docId} {
+        allow get: if isVerified() && isValidId(userId) && isValidId(docId)
+          && (isAdmin() || existing().ownerUid == request.auth.uid);
+        allow list: if false;
+        allow create: if isValidId(userId) && isValidId(docId)
+          && isValidUserPrivatePii(incoming())
+          && incoming().updatedAt == request.time
+          && isAdmin()
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId) && isValidId(docId)
+          && isValidUserPrivatePii(incoming())
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'ownerUid', 'phone', 'address', 'cccdMasked', 'bankAccountMasked', 'emergencyContact', 'updatedAt'
+          ])
+          && isAdmin();
+        allow delete: if false;
+      }
+    }
+
+    match /holidays/{holidayId} {
+      allow get: if isVerified() && isValidId(holidayId);
+      allow list: if isAdmin() || (isVerified() && resource.data.year >= 2020);
+      allow create: if isValidId(holidayId) && isValidHoliday(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isValidId(holidayId) && isValidHoliday(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['date', 'name', 'type', 'scopeSiteId', 'year', 'note'])
+        && isAdmin();
+      allow delete: if isValidId(holidayId) && isAdmin();
+    }
+
+    match /consents/{consentId} {
+      allow get: if isVerified() && isValidId(consentId) && (isAdmin() || existing().userId == request.auth.uid);
+      allow list: if isAdmin() || (isVerified() && resource.data.userId == request.auth.uid);
+      allow create: if isVerified() && isValidId(consentId) && isValidConsentRecord(incoming());
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(logId) && isValidAuditLog(incoming());
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /ot_policies/{policyId} {
+      allow get: if isVerified() && isValidId(policyId);
+      allow list: if isAdmin() || (isVerified() && resource.data.hoursPerWorkday >= 4);
+      allow create: if isValidId(policyId) && isValidOtPolicy(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(policyId) && isValidOtPolicy(incoming())
+        && incoming().siteId == existing().siteId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'hoursPerWorkday', 'roundUnitMinutes',
+          'weekdayMultiplier', 'weekendMultiplier', 'holidayMultiplier', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    match /ot_orders/{orderId} {
+      allow get: if isVerified() && isValidId(orderId) && (isAdmin() || existing().workerId == request.auth.uid);
+      allow list: if isAdmin() || (isVerified() && resource.data.workerId == request.auth.uid);
+      allow create: if isValidId(orderId) && isValidOtOrder(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(orderId) && isValidOtOrder(incoming())
+        && incoming().siteId == existing().siteId
+        && incoming().workerId == existing().workerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'approvedByName', 'reason', 'fromTime', 'toTime', 'dayType', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    match /management_accounts/{accountId} {
+      allow get: if isAdmin() && isValidId(accountId);
+      allow list: if isAdmin();
+      allow create: if isValidId(accountId) && isValidManagementAccount(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(accountId) && isValidManagementAccount(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'employeeCode', 'fullName', 'email', 'phone', 'role', 'status',
+          'allSitesAccess', 'assignedSiteIds', 'permissions', 'note', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    match /site_zones/{zoneId} {
+      allow get: if isVerified() && isValidId(zoneId);
+      allow list: if isAdmin() || (isVerified() && resource.data.status == 'ACTIVE');
+      allow create: if isValidId(zoneId) && isValidSiteZone(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(zoneId) && isValidSiteZone(incoming())
+        && incoming().siteId == existing().siteId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'zoneType', 'shape', 'polygonJson',
+          'centerLat', 'centerLng', 'radiusM', 'toleranceM',
+          'areaM2', 'perimeterM', 'version', 'status', 'effectiveFrom', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    match /attendance_events/{eventId} {
+      allow get: if isVerified() && isValidId(eventId) && (isAdmin() || existing().workerId == request.auth.uid);
+      allow list: if isAdmin() || (isVerified() && resource.data.workerId == request.auth.uid);
+      allow create: if isVerified() && isValidId(eventId) && isValidAttendanceEvent(incoming())
+        && (isAdmin() || incoming().workerId == request.auth.uid);
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /import_batches/{batchId} {
+      allow get: if isAdmin() && isValidId(batchId);
+      allow list: if isAdmin();
+      allow create: if isValidId(batchId) && isValidImportBatch(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isValidId(batchId) && isValidImportBatch(incoming())
+        && incoming().siteId == existing().siteId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['reverted'])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    match /worker_locations/{workerId} {
+      allow get: if isVerified() && isValidId(workerId) && (isAdmin() || request.auth.uid == workerId);
+      allow list: if isAdmin() || (isVerified() && resource.data.workerId == request.auth.uid);
+      allow create: if isVerified() && isValidId(workerId) && isValidWorkerLocation(incoming())
+        && incoming().workerId == workerId
+        && incoming().updatedAt == request.time
+        && (isAdmin() || request.auth.uid == workerId);
+      allow update: if isVerified() && isValidId(workerId) && isValidWorkerLocation(incoming())
+        && incoming().workerId == existing().workerId
+        && incoming().updatedAt == request.time
+        && (isAdmin() || request.auth.uid == workerId);
+      allow delete: if false;
+    }
+
+    match /explanations/{explanationId} {
+      allow get: if isVerified() && isValidId(explanationId) && (isAdmin() || existing().workerId == request.auth.uid);
+      allow list: if isAdmin() || (isVerified() && resource.data.workerId == request.auth.uid);
+      allow create: if isVerified() && isValidId(explanationId) && isValidExplanationRequest(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || (incoming().workerId == request.auth.uid && incoming().status == 'PENDING_L1'));
+      allow update: if isValidId(explanationId) && isValidExplanationRequest(incoming())
+        && incoming().siteId == existing().siteId
+        && incoming().workerId == existing().workerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'level1ByName', 'level1Note', 'finalByName', 'finalNote', 'rejectReason', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    match /leave_requests/{requestId} {
+      allow get: if isVerified() && isValidId(requestId) && (isAdmin() || existing().workerId == request.auth.uid);
+      allow list: if isAdmin() || (isVerified() && resource.data.workerId == request.auth.uid);
+      allow create: if isVerified() && isValidId(requestId) && isValidLeaveRequest(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isAdmin() || (incoming().workerId == request.auth.uid && incoming().status == 'PENDING_L1'));
+      allow update: if isValidId(requestId) && isValidLeaveRequest(incoming())
+        && incoming().siteId == existing().siteId
+        && incoming().workerId == existing().workerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'level1ByName', 'level1Note', 'finalByName', 'finalNote', 'rejectReason', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    match /leave_balances/{workerId} {
+      allow get: if isVerified() && isValidId(workerId) && (isAdmin() || request.auth.uid == workerId);
+      allow list: if isAdmin() || (isVerified() && resource.data.workerId == request.auth.uid);
+      allow create: if isValidId(workerId) && isValidLeaveBalance(incoming())
+        && incoming().workerId == workerId
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(workerId) && isValidLeaveBalance(incoming())
+        && incoming().workerId == existing().workerId
+        && incoming().year == existing().year
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'annualEntitlementDays', 'usedDays', 'pendingDays', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow get: if isVerified() && isValidId(notificationId)
+        && (isAdmin() || existing().targetUserId == request.auth.uid || existing().targetUserId == 'ALL_SITE');
+      allow list: if isAdmin()
+        || (isVerified() && (resource.data.targetUserId == request.auth.uid || resource.data.targetUserId == 'ALL_SITE'));
+      allow create: if isValidId(notificationId) && isValidAppNotification(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isVerified() && isValidId(notificationId) && isValidAppNotification(incoming())
+        && incoming().siteId == existing().siteId
+        && incoming().targetUserId == existing().targetUserId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+        && (isAdmin() || existing().targetUserId == request.auth.uid || existing().targetUserId == 'ALL_SITE');
+      allow delete: if false;
+    }
+
+    match /wage_rates/{rateId} {
+      allow get: if isVerified() && isValidId(rateId) && (isAdmin() || existing().workerId == request.auth.uid);
+      allow list: if isAdmin() || (isVerified() && resource.data.workerId == request.auth.uid);
+      allow create: if isValidId(rateId) && isValidWageRateHistory(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /timesheet_overrides/{overrideId} {
+      allow get: if isVerified() && isValidId(overrideId) && (isAdmin() || existing().workerId == request.auth.uid);
+      allow list: if isAdmin() || (isVerified() && resource.data.workerId == request.auth.uid);
+      allow create: if isValidId(overrideId) && isValidTimesheetOverride(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(overrideId) && isValidTimesheetOverride(incoming())
+        && incoming().siteId == existing().siteId
+        && incoming().workerId == existing().workerId
+        && incoming().date == existing().date
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['symbol', 'workUnits', 'reason', 'editedByName', 'updatedAt'])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    match /payroll_adjustments/{adjustmentId} {
+      allow get: if isVerified() && isValidId(adjustmentId) && (isAdmin() || existing().workerId == request.auth.uid);
+      allow list: if isAdmin() || (isVerified() && resource.data.workerId == request.auth.uid);
+      allow create: if isValidId(adjustmentId) && isValidPayrollAdjustment(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if false;
+      allow delete: if isValidId(adjustmentId) && isAdmin();
+    }
+
+    match /payroll_periods/{periodId} {
+      allow get: if isVerified() && isValidId(periodId);
+      allow list: if isAdmin() || (isVerified() && resource.data.status in ['OPEN', 'LOCKED']);
+      allow create: if isValidId(periodId) && isValidPayrollPeriod(incoming())
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(periodId) && isValidPayrollPeriod(incoming())
+        && incoming().siteId == existing().siteId
+        && incoming().monthKey == existing().monthKey
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'lockedByName', 'unlockedByName', 'unlockReason', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    // Sprint 4: Protected Worker Documents (PII isolated: Admin/Accountant or document owner only)
+    match /worker_documents/{docId} {
+      allow get: if isVerified() && isValidId(docId) && (isAdmin() || existing().workerId == request.auth.uid);
+      allow list: if isAdmin() || (isVerified() && resource.data.workerId == request.auth.uid);
+      allow create: if isValidId(docId) && isValidWorkerDocument(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isValidId(docId) && isValidWorkerDocument(incoming())
+        && incoming().siteId == existing().siteId
+        && incoming().workerId == existing().workerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['expiryDate', 'verifiedByName', 'title', 'issuer'])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    // Sprint 4: Broadcast Messages (Admin creates; authenticated users can view)
+    match /broadcast_messages/{broadcastId} {
+      allow get: if isVerified() && isValidId(broadcastId);
+      allow list: if isAdmin() || (isVerified() && resource.data.siteId is string);
+      allow create: if isValidId(broadcastId) && isValidBroadcastMessage(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // Sprint 4: 1-Device-Per-Account Bindings (Admin manages/resets; owner can inspect own)
+    match /device_bindings/{workerId} {
+      allow get: if isVerified() && isValidId(workerId) && (isAdmin() || request.auth.uid == workerId);
+      allow list: if isAdmin() || (isVerified() && resource.data.workerId == request.auth.uid);
+      allow create: if isValidId(workerId) && isValidDeviceBinding(incoming())
+        && incoming().workerId == workerId
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isValidId(workerId) && isValidDeviceBinding(incoming())
+        && incoming().workerId == existing().workerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'deviceBound', 'deviceId', 'deviceLabel', 'osVersion', 'failedPinAttempts', 'pinLocked', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    // Sprint 4: Anti-Spoofing Security Flags (Admin only read/resolve; appendable by authenticated client)
+    match /security_flags/{flagId} {
+      allow get: if isAdmin() && isValidId(flagId);
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(flagId) && isValidSecurityFlag(incoming())
+        && incoming().createdAt == request.time
+        && (isAdmin() || incoming().workerId == request.auth.uid);
+      allow update: if isValidId(flagId) && isValidSecurityFlag(incoming())
+        && incoming().siteId == existing().siteId
+        && incoming().workerId == existing().workerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['resolved'])
+        && isAdmin();
+      allow delete: if false;
+    }
+  }
+}
