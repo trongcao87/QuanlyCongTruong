@@ -1,4 +1,5 @@
-import { useEffect, useState, useCallback, useMemo } from 'react';
+import { useEffect, useState, useCallback, useMemo, useRef } from 'react';
+import { enqueueOutbox, loadOutbox, removeFromOutbox } from './lib/attendanceOutbox';
 import {
   onAuthStateChanged,
   signInWithCustomToken,
@@ -21,6 +22,7 @@ import {
   updateOtOrderStatusInFirestore,
   updateWorkerRatesInFirestore,
   createSiteInFirestore,
+  subscribeAttendanceEvents,
   createManagementAccountInFirestore,
   updateManagementAccountInFirestore,
   saveSiteZoneInFirestore,
@@ -760,6 +762,73 @@ export default function App() {
     return true;
   };
 
+  // Gửi chấm công lên máy chủ qua hộp thư đi bền vững: lỗi thì giữ lại và tự gửi lại, không nuốt im lặng.
+  const outboxFlushing = useRef(false);
+  const outboxHadError = useRef(false);
+  const hasCloudSession =
+    (sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && Boolean(firebaseUser);
+  const flushAttendanceOutbox = useCallback(async () => {
+    if (outboxFlushing.current || !hasCloudSession) return;
+    if (loadOutbox().length === 0) return;
+    outboxFlushing.current = true;
+    let lastError: string | null = null;
+    try {
+      for (const evt of loadOutbox()) {
+        try {
+          await recordAttendanceEventInFirestore({ ...evt, synced: true });
+          removeFromOutbox(evt.id);
+        } catch (err) {
+          let reason = err instanceof Error ? err.message : String(err);
+          try {
+            const parsed = JSON.parse(reason) as { error?: string };
+            if (parsed?.error) reason = parsed.error;
+          } catch {
+            /* không phải JSON */
+          }
+          lastError = reason;
+        }
+      }
+    } finally {
+      outboxFlushing.current = false;
+    }
+    const left = loadOutbox().length;
+    if (left > 0) {
+      outboxHadError.current = true;
+      setSyncAlert(
+        `Còn ${left} lượt chấm công chưa gửi được lên máy chủ (${lastError || 'mất kết nối'}). Dữ liệu được giữ trên máy và sẽ tự gửi lại.`
+      );
+    } else if (outboxHadError.current) {
+      outboxHadError.current = false;
+      setSyncAlert(null);
+    }
+  }, [hasCloudSession]);
+
+  useEffect(() => {
+    if (!hasCloudSession) return;
+    void flushAttendanceOutbox();
+    const onOnline = () => void flushAttendanceOutbox();
+    window.addEventListener('online', onOnline);
+    const id = window.setInterval(() => void flushAttendanceOutbox(), 30000);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.clearInterval(id);
+    };
+  }, [hasCloudSession, flushAttendanceOutbox]);
+
+  // Admin Google: nhận chấm công của mọi công nhân theo thời gian thực.
+  useEffect(() => {
+    if (!firebaseUser || sessionUser?.authSource !== 'google') return;
+    const unsub = subscribeAttendanceEvents(
+      (events) => {
+        if (events.length > 0) {
+          setAttendanceEvents((prev) => mergeAttendanceEventsIdempotent(prev, events).merged);
+        }
+      },
+      () => undefined
+    );
+    return () => unsub();
+  }, [firebaseUser, sessionUser?.authSource]);
+
   const handleRecordAttendanceEvents = useCallback(
     (incoming: AttendanceEvent[]) => {
       if (incoming.length === 0) return;
@@ -774,12 +843,13 @@ export default function App() {
           evt.id,
           `${evt.workerName} chấm công ${evt.slot} lúc ${evt.timeStr} (${evt.source}, ${evt.insideZone ? 'trong vùng' : `sai số +${evt.distanceToEdgeM}m`}).`
         );
-        if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
-          void recordAttendanceEventInFirestore({ ...evt, synced: true }).catch(() => undefined);
-        }
+      }
+      if (hasCloudSession) {
+        enqueueOutbox(incoming);
+        void flushAttendanceOutbox();
       }
     },
-    [appendAudit, sessionUser?.authSource, firebaseUser]
+    [appendAudit, hasCloudSession, flushAttendanceOutbox]
   );
 
   const handleCreateWorker = (worker: WorkerProfile) => {

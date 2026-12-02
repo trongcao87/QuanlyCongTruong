@@ -4,6 +4,7 @@ import {
   getFirestore,
   doc,
   getDocFromServer,
+  getDoc,
   serverTimestamp,
   writeBatch,
   collection,
@@ -815,9 +816,30 @@ export async function saveShiftTemplateInFirestore(shift: ShiftTemplate): Promis
   }
 }
 
+/** Admin: nhận chấm công của mọi công nhân theo thời gian thực. */
+export function subscribeAttendanceEvents(
+  onData: (events: AttendanceEvent[]) => void,
+  onError?: (err: unknown) => void
+): Unsubscribe {
+  return onSnapshot(
+    collection(db, 'attendance_events'),
+    (snap) => {
+      onData(
+        snap.docs.map((d) => {
+          const raw = d.data() as Record<string, unknown>;
+          delete raw.recordedAt;
+          return { id: d.id, ...raw, synced: true } as unknown as AttendanceEvent;
+        })
+      );
+    },
+    (err) => onError?.(err)
+  );
+}
+
 export async function recordAttendanceEventInFirestore(evt: AttendanceEvent): Promise<void> {
+  const ref = doc(db, 'attendance_events', evt.id);
   try {
-    await setDoc(doc(db, 'attendance_events', evt.id), {
+    await setDoc(ref, {
       clientEventId: evt.clientEventId,
       siteId: evt.siteId,
       workerId: evt.workerId,
@@ -837,6 +859,12 @@ export async function recordAttendanceEventInFirestore(evt: AttendanceEvent): Pr
       recordedAt: serverTimestamp(),
     });
   } catch (error) {
+    // Gửi lại sự kiện đã lên máy chủ trước đó: luật cấm ghi đè → coi như thành công nếu đã tồn tại.
+    try {
+      if ((await getDoc(ref)).exists()) return;
+    } catch {
+      /* bỏ qua, báo lỗi gốc bên dưới */
+    }
     handleFirestoreError(error, OperationType.CREATE, `attendance_events/${evt.id}`);
   }
 }
