@@ -3,8 +3,34 @@ import { HardHat, Phone, KeyRound, ShieldCheck, ArrowRight, Sun, Moon } from 'lu
 import { ROLE_LABELS, type UserRole } from '../shared/types';
 import { PWAInstallButton } from './PWAInstallButton';
 
-interface PinAuthSuccess {
-  accessToken: string;
+/** Bản dùng thật: không điền sẵn tài khoản, không có nút tài khoản mẫu/demo. */
+export const LIVE_MODE = import.meta.env.VITE_LIVE_MODE === 'true';
+
+const DEVICE_ID_KEY = 'cta-device-id';
+
+/** Mã thiết bị ngẫu nhiên, tạo một lần và lưu trong máy (dùng để khóa tài khoản vào 1 điện thoại). */
+export function getOrCreateDeviceId(): string {
+  try {
+    const saved = localStorage.getItem(DEVICE_ID_KEY);
+    if (saved && saved.length >= 8) return saved;
+    const fresh =
+      typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    localStorage.setItem(DEVICE_ID_KEY, fresh);
+    return fresh;
+  } catch {
+    return `session-${Math.random().toString(36).slice(2, 14)}`;
+  }
+}
+
+export interface PinAuthSuccess {
+  /** Bản demo: token phiên trong bộ nhớ server. */
+  accessToken?: string;
+  /** Bản dùng thật: Firebase custom token để đăng nhập Firebase Auth. */
+  customToken?: string;
+  /** Dữ liệu tối thiểu để chấm công (công trường, vùng, ca, tổ, hồ sơ). */
+  bootstrap?: Record<string, unknown>;
   user: {
     id: string;
     phone: string;
@@ -44,8 +70,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onToggleDarkMode,
 }) => {
   const [authTab, setAuthTab] = useState<'pin' | 'google'>('pin');
-  const [phone, setPhone] = useState('0901000001');
-  const [pin, setPin] = useState('246810');
+  const [phone, setPhone] = useState(LIVE_MODE ? '' : '0901000001');
+  const [pin, setPin] = useState(LIVE_MODE ? '' : '246810');
   const [pinLoading, setPinLoading] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
 
@@ -61,7 +87,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         body: JSON.stringify({
           phone: normalizedPhone,
           pin: pin.trim(),
-          deviceId: 'web-browser-sprint0',
+          // Bản demo giữ mã cố định để thử nhiều máy; bản dùng thật khóa theo từng điện thoại.
+          deviceId: LIVE_MODE ? getOrCreateDeviceId() : 'web-browser-sprint0',
         }),
       });
       const data = await res.json();
@@ -134,7 +161,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </div>
           </div>
 
-          <div className="pt-2">
+          <div className={LIVE_MODE ? 'hidden' : 'pt-2'}>
             <p className="text-xs text-slate-500 dark:text-slate-400 mb-2.5">
               Vào nhanh chế độ xem trước dữ liệu mẫu (1 công trường · 2 tổ · 20 nhân sự):
             </p>
@@ -207,7 +234,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
                 <div>
                   <label htmlFor="login-pin" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                    Mã PIN 6 số (cấp bởi Admin)
+                    Mã PIN 6 số (do Ban chỉ huy cấp)
                   </label>
                   <div className="relative">
                     <KeyRound className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -240,7 +267,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   <ArrowRight className="w-4 h-4" />
                 </button>
 
-                <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
+                <div className={LIVE_MODE ? 'hidden' : 'pt-3 border-t border-slate-200 dark:border-slate-800'}>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mb-2">
                     Chọn nhanh tài khoản mẫu (mã PIN thử nghiệm: <span className="font-mono tabular-nums font-semibold">246810</span>):
                   </p>

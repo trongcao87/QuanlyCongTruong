@@ -1,5 +1,11 @@
 import { useEffect, useState, useCallback, useMemo } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  onAuthStateChanged,
+  signInWithCustomToken,
+  signInWithPopup,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   auth,
   googleProvider,
@@ -34,6 +40,7 @@ import {
   deletePayrollAdjustmentInFirestore,
   savePayrollPeriodInFirestore,
   saveWorkerDocumentInFirestore,
+  saveWorkerProfileInFirestore,
   saveBroadcastMessageInFirestore,
   saveDeviceBindingInFirestore,
   resolveSecurityFlagInFirestore,
@@ -122,7 +129,7 @@ import {
 } from './shared/workflowEngine';
 import { applyWorkerImportPreview, type evaluateWorkerImportRows } from './shared/excelImport';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { AuthScreen } from './components/AuthScreen';
+import { AuthScreen, type PinAuthSuccess } from './components/AuthScreen';
 import { ConsentModal } from './components/ConsentModal';
 import { WebAdminShell } from './components/WebAdminShell';
 import { MobileWorkerShell } from './components/MobileWorkerShell';
@@ -386,7 +393,7 @@ export default function App() {
 
   // Realtime Firestore subscription for worker_locations when Google-authenticated
   useEffect(() => {
-    if (!firebaseUser) return;
+    if (!firebaseUser || sessionUser?.authSource !== 'google') return;
     const unsub = subscribeWorkerLocations((livePins) => {
       if (livePins.length > 0) {
         setWorkerLocations((prev) => {
@@ -399,28 +406,38 @@ export default function App() {
       }
     });
     return () => unsub();
-  }, [firebaseUser]);
+  }, [firebaseUser, sessionUser?.authSource]);
 
   // Firebase Auth listener
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
-      if (user) {
-        setSessionUser({
-          uid: user.uid,
-          fullName: user.displayName || user.email || 'Quản trị viên',
-          email: user.email,
-          role: 'ADMIN',
-          siteId: SEED_SITES[0].id,
-          allSitesAccess: true,
-          assignedSiteIds: SEED_SITES.map((s) => s.id),
-          permissions: getDefaultPermissionsForRole('ADMIN'),
-          authSource: 'google',
-        });
-        setWorkspaceMode('admin');
-        void hydrateFromFirestore();
+      if (!user) {
+        setAuthReady(true);
+        return;
       }
-      setAuthReady(true);
+      void user
+        .getIdTokenResult()
+        .then((tok) => {
+          // Công nhân đăng nhập bằng SĐT+PIN (custom token có claim workerPin):
+          // phiên do onPinLoginSuccess dựng, tuyệt đối không cấp quyền Admin.
+          if (tok.claims.workerPin === true) return;
+          setSessionUser({
+            uid: user.uid,
+            fullName: user.displayName || user.email || 'Quản trị viên',
+            email: user.email,
+            role: 'ADMIN',
+            siteId: SEED_SITES[0].id,
+            allSitesAccess: true,
+            assignedSiteIds: SEED_SITES.map((s) => s.id),
+            permissions: getDefaultPermissionsForRole('ADMIN'),
+            authSource: 'google',
+          });
+          setWorkspaceMode('admin');
+          void hydrateFromFirestore();
+        })
+        .catch(() => undefined)
+        .finally(() => setAuthReady(true));
     });
     return () => unsub();
   }, [hydrateFromFirestore]);
@@ -442,7 +459,7 @@ export default function App() {
       };
       setAuditLogs((prev) => [newEntry, ...prev]);
 
-      if (sessionUser.authSource === 'google' && firebaseUser) {
+      if ((sessionUser.authSource === 'google' || sessionUser.authSource === 'pin') && firebaseUser) {
         void appendAuditLogInFirestore({
           actorUid: firebaseUser.uid,
           actorName: sessionUser.fullName,
@@ -474,11 +491,65 @@ export default function App() {
     }
   };
 
+  const handlePinLoginSuccess = async (data: PinAuthSuccess) => {
+    setAuthError(null);
+    let accessToken = data.accessToken ?? null;
+
+    // Bản dùng thật: đăng nhập Firebase bằng custom token để ghi chấm công lên Firestore.
+    if (data.customToken) {
+      try {
+        const cred = await signInWithCustomToken(auth, data.customToken);
+        accessToken = await cred.user.getIdToken();
+      } catch {
+        setAuthError('Không thể kết nối dịch vụ dữ liệu. Vui lòng thử lại.');
+        return;
+      }
+      const b = (data.bootstrap || {}) as {
+        site?: Site | null;
+        zones?: SiteZone[];
+        shifts?: ShiftTemplate[];
+        teams?: Team[];
+        me?: WorkerProfile | null;
+        members?: WorkerProfile[];
+      };
+      const upsert = <T extends { id: string }>(prev: T[], incoming: T[]): T[] => {
+        const map = new Map(prev.map((x) => [x.id, x]));
+        for (const item of incoming) map.set(item.id, item);
+        return Array.from(map.values());
+      };
+      if (b.site) setSites((prev) => upsert(prev, [b.site as Site]));
+      if (b.zones?.length) setSiteZones((prev) => upsert(prev, b.zones as SiteZone[]));
+      if (b.shifts?.length) setShifts((prev) => upsert(prev, b.shifts as ShiftTemplate[]));
+      if (b.teams?.length) setTeams((prev) => upsert(prev, b.teams as Team[]));
+      const people = [...(b.members || []), ...(b.me ? [b.me] : [])];
+      if (people.length) setWorkers((prev) => upsert(prev, people));
+    }
+
+    const isGlobal = data.user.role === 'ADMIN' || data.user.role === 'ACCOUNTANT';
+    const nextSession: SessionUser = {
+      uid: data.user.id,
+      fullName: data.user.fullName,
+      phone: data.user.phone,
+      role: data.user.role,
+      siteId: data.user.siteId,
+      teamId: data.user.teamId,
+      allSitesAccess: isGlobal,
+      assignedSiteIds: isGlobal ? sites.map((s) => s.id) : [data.user.siteId],
+      permissions: getDefaultPermissionsForRole(data.user.role),
+      accessToken,
+      authSource: 'pin',
+    };
+    setSessionUser(nextSession);
+    setSelectedSiteId(data.user.siteId);
+    setWorkspaceMode(getInitialWorkspace(nextSession));
+    setConsentAccepted(false);
+  };
+
   const handleAcceptConsent = async () => {
     if (!sessionUser) return;
     setConsentSubmitting(true);
     try {
-      if (sessionUser.authSource === 'google' && firebaseUser) {
+      if ((sessionUser.authSource === 'google' || sessionUser.authSource === 'pin') && firebaseUser) {
         await recordConsentInFirestore(firebaseUser.uid);
       }
       setConsentAccepted(true);
@@ -515,7 +586,7 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    if (sessionUser?.authSource === 'pin' && sessionUser.accessToken) {
+    if (sessionUser?.authSource === 'pin' && sessionUser.accessToken && !firebaseUser) {
       await fetch('/api/v1/auth/logout', {
         method: 'POST',
         headers: { Authorization: `Bearer ${sessionUser.accessToken}` },
@@ -607,7 +678,7 @@ export default function App() {
       };
       setOtPolicies((prev) => [...prev, newPolicy]);
       setSelectedSiteId(siteId);
-      if (sessionUser?.authSource === 'google' && firebaseUser) {
+      if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
         void saveOtPolicyInFirestore(newPolicy).catch(() => undefined);
       }
     }
@@ -619,7 +690,7 @@ export default function App() {
       `${isEdit ? 'Cập nhật ranh giới ảo' : 'Khởi tạo Công trường ảo'} ${savedSite.code} — ${savedSite.name} (${savedZone.shape}, ${savedZone.areaM2.toLocaleString('vi-VN')} m², sai số ±${savedZone.toleranceM}m).`
     );
 
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void createSiteInFirestore(savedSite).catch(() => undefined);
       void saveSiteZoneInFirestore(savedZone).catch(() => undefined);
       void saveShiftTemplateInFirestore(savedShift).catch(() => undefined);
@@ -640,7 +711,7 @@ export default function App() {
           evt.id,
           `${evt.workerName} chấm công ${evt.slot} lúc ${evt.timeStr} (${evt.source}, ${evt.insideZone ? 'trong vùng' : `sai số +${evt.distanceToEdgeM}m`}).`
         );
-        if (sessionUser?.authSource === 'google' && firebaseUser) {
+        if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
           void recordAttendanceEventInFirestore({ ...evt, synced: true }).catch(() => undefined);
         }
       }
@@ -648,14 +719,29 @@ export default function App() {
     [appendAudit, sessionUser?.authSource, firebaseUser]
   );
 
+  const handleCreateWorker = (worker: WorkerProfile) => {
+    setWorkers((prev) => [...prev, worker]);
+    appendAudit(
+      'CREATE_WORKER',
+      'users',
+      worker.id,
+      `Tạo nhân sự ${worker.fullName} (${worker.employeeCode}) và cấp mã PIN đăng nhập.`
+    );
+    if (sessionUser?.authSource === 'google' && firebaseUser) {
+      void saveWorkerProfileInFirestore(worker).catch(() => undefined);
+    }
+  };
+
   const handleConfirmWorkerImport = (payload: {
     siteId: string;
     fileName: string;
     preview: ReturnType<typeof evaluateWorkerImportRows>;
-  }) => {
+  }): WorkerProfile[] => {
     const previousSnapshot = [...workers];
     const nextWorkers = applyWorkerImportPreview(workers, payload.preview);
     setWorkers(nextWorkers);
+    const previousIds = new Set(previousSnapshot.map((w) => w.id));
+    const createdWorkers = nextWorkers.filter((w) => !previousIds.has(w.id));
 
     const nowMs = Date.now();
     const batch: ImportBatchRecord = {
@@ -681,10 +767,11 @@ export default function App() {
       `Nhập Excel/CSV ${batch.fileName}: +${batch.createdCount} tạo mới, ${batch.updatedCount} cập nhật, ${batch.errorCount} dòng lỗi.`
     );
 
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       const affected = nextWorkers.filter((w) => w.siteId === payload.siteId);
       void syncImportedWorkersToFirestore(affected, batch).catch(() => undefined);
     }
+    return createdWorkers;
   };
 
   const handleUndoImportBatch = (batchId: string) => {
@@ -718,7 +805,7 @@ export default function App() {
         nextPolicy.weekendMultiplier * 100
       )}% / ${Math.round(nextPolicy.holidayMultiplier * 100)}%, chuẩn ${nextPolicy.hoursPerWorkday}h/công, làm tròn xuống ${nextPolicy.roundUnitMinutes} phút.`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void saveOtPolicyInFirestore(nextPolicy).catch(() => undefined);
     }
   };
@@ -737,7 +824,7 @@ export default function App() {
       newOrder.id,
       `Tạo lệnh tăng ca ngày ${newOrder.date} (${newOrder.fromTime}–${newOrder.toTime}) cho ${worker?.fullName || newOrder.workerId} — trạng thái ${newOrder.status}.`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void createOtOrderInFirestore(newOrder).catch(() => undefined);
     }
   };
@@ -755,7 +842,7 @@ export default function App() {
       orderId,
       `${status === 'APPROVED' ? 'Duyệt' : 'Từ chối'} lệnh tăng ca của ${worker?.fullName || orderId} (${target?.date || ''} ${target?.fromTime || ''}–${target?.toTime || ''}).`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void updateOtOrderStatusInFirestore(orderId, status, approverName).catch(() => undefined);
     }
   };
@@ -787,7 +874,7 @@ export default function App() {
           : ' (giờ tăng ca tự tính theo ngày công)'
       }.`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void updateWorkerRatesInFirestore(workerId, updates).catch(() => undefined);
     }
   };
@@ -816,7 +903,7 @@ export default function App() {
       newAccount.id,
       `Tạo tài khoản ${newAccount.role} cho ${newAccount.fullName} (${newAccount.employeeCode}), phạm vi: ${scopeSummary}, ${newAccount.permissions.length} quyền.`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void createManagementAccountInFirestore(newAccount).catch(() => undefined);
     }
   };
@@ -852,7 +939,7 @@ export default function App() {
       updated.id,
       `Cập nhật phân quyền tài khoản ${updated.fullName} (${updated.employeeCode}): vai trò ${updated.role}, phạm vi ${scopeSummary}, ${updated.permissions.length} quyền.`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void updateManagementAccountInFirestore(updated).catch(() => undefined);
     }
   };
@@ -873,7 +960,7 @@ export default function App() {
       accountId,
       `${nextStatus === 'LOCKED' ? 'Tạm khóa' : 'Mở khóa'} tài khoản quản lý ${target.fullName} (${target.employeeCode}).`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void updateManagementAccountInFirestore(updated).catch(() => undefined);
     }
   };
@@ -928,7 +1015,7 @@ export default function App() {
         createdAtIso: new Date().toISOString(),
       };
       setNotifications((prev) => [notif, ...prev]);
-      if (sessionUser?.authSource === 'google' && firebaseUser) {
+      if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
         void saveNotificationInFirestore(notif).catch(() => undefined);
       }
     },
@@ -983,7 +1070,7 @@ export default function App() {
         const exists = prev.some((p) => p.workerId === workerId);
         return exists ? prev.map((p) => (p.workerId === workerId ? pin : p)) : [pin, ...prev];
       });
-      if (sessionUser?.authSource === 'google' && firebaseUser) {
+      if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
         void upsertWorkerLocationInFirestore(pin).catch(() => undefined);
       }
     },
@@ -1057,7 +1144,7 @@ export default function App() {
         body: `Ngày ${draft.date} · ${draft.reasonTemplate}. Vui lòng kiểm tra và xác nhận Cấp 1.`,
       });
     }
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void saveExplanationInFirestore(newExp, true).catch(() => undefined);
     }
   };
@@ -1107,7 +1194,7 @@ export default function App() {
           ? `${sessionUser.fullName} đã xác nhận hiện trường. Đang chuyển Chỉ huy trưởng duyệt cuối.`
           : `Ngày công ${updated.date} đã được tự động tính lại thành X (1,0 công · CONFIRMED).`,
     });
-    if (sessionUser.authSource === 'google' && firebaseUser) {
+    if ((sessionUser.authSource === 'google' || sessionUser.authSource === 'pin') && firebaseUser) {
       void saveExplanationInFirestore(updated, false).catch(() => undefined);
     }
   };
@@ -1168,7 +1255,7 @@ export default function App() {
           ? prev.map((b) => (b.workerId === draft.worker.id ? nextBalance : b))
           : [...prev, nextBalance];
       });
-      if (sessionUser?.authSource === 'google' && firebaseUser) {
+      if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
         void saveLeaveBalanceInFirestore(nextBalance).catch(() => undefined);
       }
     }
@@ -1179,7 +1266,7 @@ export default function App() {
       newLeave.id,
       `${draft.worker.fullName} gửi đơn xin nghỉ ${draft.leaveType} (${draft.fromDate} → ${draft.toDate}, ${totalDays} ngày).`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void saveLeaveRequestInFirestore(newLeave, true).catch(() => undefined);
     }
     return { ok: true };
@@ -1225,7 +1312,7 @@ export default function App() {
                   ),
                 }
               : b;
-          if (sessionUser.authSource === 'google' && firebaseUser) {
+          if ((sessionUser.authSource === 'google' || sessionUser.authSource === 'pin') && firebaseUser) {
             void saveLeaveBalanceInFirestore(nextBal).catch(() => undefined);
           }
           return nextBal;
@@ -1256,7 +1343,7 @@ export default function App() {
           ? `${sessionUser.fullName} đã xác nhận. Chờ Chỉ huy trưởng duyệt cuối.`
           : `Đơn nghỉ ${updated.totalDays} ngày đã chốt trên bảng công và cập nhật quỹ phép năm.`,
     });
-    if (sessionUser.authSource === 'google' && firebaseUser) {
+    if ((sessionUser.authSource === 'google' || sessionUser.authSource === 'pin') && firebaseUser) {
       void saveLeaveRequestInFirestore(updated, false).catch(() => undefined);
     }
   };
@@ -1295,7 +1382,7 @@ export default function App() {
       holiday.id,
       `${isNew ? 'Thêm mới' : 'Cập nhật'} ngày lễ/nghỉ bù: ${holiday.name} (${holiday.date}, loại ${holiday.type}).`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void saveHolidayInFirestore(holiday, isNew).catch(() => undefined);
     }
   };
@@ -1309,14 +1396,14 @@ export default function App() {
       holidayId,
       `Xóa ngày lễ ${target?.name || holidayId} (${target?.date || ''}).`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void deleteHolidayInFirestore(holidayId).catch(() => undefined);
     }
   };
 
   const handleMarkNotificationRead = (id: string) => {
     setNotifications((prev) => prev.map((n) => (n.id === id ? { ...n, read: true } : n)));
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void markNotificationReadInFirestore(id).catch(() => undefined);
     }
   };
@@ -1375,7 +1462,7 @@ export default function App() {
       entry.id,
       `Thêm đơn giá lịch sử cho ${worker?.fullName || draft.workerId} hiệu lực từ ${draft.effectiveFrom}: ${draft.dailyRate.toLocaleString('vi-VN')}đ/ngày, PC ${draft.dailyAllowance.toLocaleString('vi-VN')}đ.`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void saveWageRateHistoryInFirestore(entry).catch(() => undefined);
     }
   };
@@ -1413,7 +1500,7 @@ export default function App() {
       overrideId,
       `Chỉnh sửa ô công ${payload.date} của ${payload.workerName} thành ${payload.symbol} (${payload.workUnits} công). Lý do: ${payload.reason}`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void saveTimesheetOverrideInFirestore(record).catch(() => undefined);
     }
   };
@@ -1449,7 +1536,7 @@ export default function App() {
       record.id,
       `Ghi nhận ${draft.type} (${draft.amount.toLocaleString('vi-VN')}đ — ${draft.title}) cho ${worker?.fullName || draft.workerId} kỳ ${draft.monthKey}.`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void savePayrollAdjustmentInFirestore(record).catch(() => undefined);
     }
   };
@@ -1463,7 +1550,7 @@ export default function App() {
       id,
       `Xóa khoản điều chỉnh lương "${target?.title || id}" (${target?.amount.toLocaleString('vi-VN') || 0}đ).`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void deletePayrollAdjustmentInFirestore(id).catch(() => undefined);
     }
   };
@@ -1492,7 +1579,7 @@ export default function App() {
       periodId,
       `Chốt kỳ công & bảng lương tháng ${monthKey} cho công trình ${siteId}.`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void savePayrollPeriodInFirestore(record).catch(() => undefined);
     }
   };
@@ -1522,7 +1609,7 @@ export default function App() {
       periodId,
       `Mở chốt kỳ công & bảng lương tháng ${monthKey} (${siteId}). Lý do: ${reason}`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void savePayrollPeriodInFirestore(record).catch(() => undefined);
     }
   };
@@ -1538,7 +1625,7 @@ export default function App() {
       doc.id,
       `Tải lên & mã hóa AES-256-GCM hồ sơ "${doc.title}" (${doc.documentNumberMasked}) cho ${doc.workerName}.`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void saveWorkerDocumentInFirestore(doc).catch(() => undefined);
     }
   };
@@ -1601,7 +1688,7 @@ export default function App() {
       `Phát thông báo (${payload.priority}) "${payload.title}" tới ${payload.targetLabel} (${payload.recipientWorkerIds.length} nhân sự).`
     );
 
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void saveBroadcastMessageInFirestore(record).catch(() => undefined);
     }
   };
@@ -1663,7 +1750,7 @@ export default function App() {
       `${sessionUser?.fullName || 'Quản lý'} khởi tạo ranh giới đi bộ hiện trường (${payload.polygonCoords.length - 1} góc, ${payload.areaM2.toLocaleString('vi-VN')} m², chu vi ${payload.perimeterM.toLocaleString('vi-VN')} m).`
     );
 
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void saveSiteZoneInFirestore(newZone).catch(() => undefined);
     }
   };
@@ -1700,7 +1787,7 @@ export default function App() {
       `Mở khóa thiết bị (1 máy / 1 tài khoản) cho ${target.workerName} (${target.employeeCode}, máy cũ: ${target.deviceLabel}).`
     );
 
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void saveDeviceBindingInFirestore(updated).catch(() => undefined);
     }
   };
@@ -1716,7 +1803,7 @@ export default function App() {
       flagId,
       `Đánh dấu đã xác minh xử lý cảnh báo ${target?.flagType || flagId} của ${target?.workerName || ''}.`
     );
-    if (sessionUser?.authSource === 'google' && firebaseUser) {
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void resolveSecurityFlagInFirestore(flagId).catch(() => undefined);
     }
   };
@@ -1760,26 +1847,7 @@ export default function App() {
       {!sessionUser ? (
         <AuthScreen
           onGoogleLogin={handleGoogleLogin}
-          onPinLoginSuccess={(data) => {
-            const isGlobal = data.user.role === 'ADMIN' || data.user.role === 'ACCOUNTANT';
-            const nextSession: SessionUser = {
-              uid: data.user.id,
-              fullName: data.user.fullName,
-              phone: data.user.phone,
-              role: data.user.role,
-              siteId: data.user.siteId,
-              teamId: data.user.teamId,
-              allSitesAccess: isGlobal,
-              assignedSiteIds: isGlobal ? sites.map((s) => s.id) : [data.user.siteId],
-              permissions: getDefaultPermissionsForRole(data.user.role),
-              accessToken: data.accessToken,
-              authSource: 'pin',
-            };
-            setSessionUser(nextSession);
-            setSelectedSiteId(data.user.siteId);
-            setWorkspaceMode(getInitialWorkspace(nextSession));
-            setConsentAccepted(false);
-          }}
+          onPinLoginSuccess={(data) => void handlePinLoginSuccess(data)}
           onDemoEnter={(role) => {
             const matched = workers.find((w) => w.role === role) || workers[0];
             const isGlobal = role === 'ADMIN' || role === 'ACCOUNTANT';
@@ -1830,6 +1898,7 @@ export default function App() {
           attendanceEvents={attendanceEvents}
           importBatches={importBatches}
           onConfirmWorkerImport={handleConfirmWorkerImport}
+          onCreateWorker={handleCreateWorker}
           onUndoImportBatch={handleUndoImportBatch}
           holidays={holidays}
           onSaveHoliday={handleSaveHoliday}

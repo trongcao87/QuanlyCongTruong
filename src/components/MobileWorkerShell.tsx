@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { auth as firebaseAuth } from '../lib/firebase';
 import {
   CheckCircle2,
   Clock,
@@ -682,11 +683,14 @@ export const MobileWorkerShell: React.FC<MobileWorkerShellProps> = ({
     setPinSaving(true);
     try {
       if (currentUser.authSource === 'pin' && currentUser.accessToken) {
-        const res = await fetch('/api/v1/auth/change-pin', {
+        // Bản dùng thật: xác thực bằng Firebase ID token (luôn mới); bản demo: token phiên trong bộ nhớ.
+        const fbUser = firebaseAuth.currentUser;
+        const bearerToken = fbUser ? await fbUser.getIdToken() : currentUser.accessToken;
+        const res = await fetch(fbUser ? '/api/v1/auth/change-pin-worker' : '/api/v1/auth/change-pin', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${currentUser.accessToken}`,
+            Authorization: `Bearer ${bearerToken}`,
           },
           body: JSON.stringify({ currentPin, newPin }),
         });

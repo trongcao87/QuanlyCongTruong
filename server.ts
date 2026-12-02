@@ -6,8 +6,12 @@ import dotenv from 'dotenv';
 import { z } from 'zod';
 import { convertVn2000ToWgs84, convertWgs84ToVn2000 } from './src/shared/geo.ts';
 import { validateGpsFixIntegrity } from './src/shared/attendanceEngine.ts';
+import { isAdminConfigured, registerWorkerAuthRoutes, tryCredentialLogin } from './server/workerAuth.ts';
 
 dotenv.config();
+
+/** LIVE_MODE=true: bản dùng thật — tắt tài khoản mẫu. Mặc định (bản demo) vẫn dùng tài khoản mẫu. */
+const LIVE_MODE = process.env.LIVE_MODE === 'true';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -184,6 +188,8 @@ const VIETNAM_LANDMARKS: GeoSearchItem[] = [
 export function buildApp() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
+
+  registerWorkerAuthRoutes(app);
 
   // Authoritative server health & Vietnam timezone endpoint
   app.get('/api/v1/health', (_req, res) => {
@@ -388,7 +394,7 @@ export function buildApp() {
   });
 
   // Phone + 6-digit PIN authentication with 5-attempt / 15-minute lockout
-  app.post('/api/v1/auth/pin-login', (req, res) => {
+  app.post('/api/v1/auth/pin-login', async (req, res) => {
     const parsed = pinLoginSchema.safeParse(req.body);
     if (!parsed.success) {
       return res.status(400).json({
@@ -398,6 +404,28 @@ export function buildApp() {
     }
 
     const { phone, pin, deviceId } = parsed.data;
+
+    // Tài khoản PIN thật (lưu Firestore, cấp bởi Admin) được ưu tiên.
+    if (isAdminConfigured()) {
+      try {
+        const real = await tryCredentialLogin({ phone, pin, deviceId });
+        if (real) {
+          res.set('Cache-Control', 'no-store');
+          return res.status(real.status).json(real.body);
+        }
+      } catch (err) {
+        console.error('credential login failed:', err);
+        return res.status(500).json({ code: 'SERVER_ERROR', message: 'Không thể xác thực lúc này. Vui lòng thử lại.' });
+      }
+    }
+    // Bản dùng thật (LIVE_MODE) không có tài khoản mẫu.
+    if (LIVE_MODE) {
+      return res.status(401).json({
+        code: 'INVALID_CREDENTIALS',
+        message: 'Số điện thoại hoặc mã PIN không đúng.',
+      });
+    }
+
     const record = pinStore.get(phone);
     if (!record) {
       return res.status(401).json({

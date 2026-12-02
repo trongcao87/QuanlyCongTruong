@@ -824,6 +824,29 @@ export async function recordAttendanceEventInFirestore(evt: AttendanceEvent): Pr
   }
 }
 
+export async function saveWorkerProfileInFirestore(w: WorkerProfile): Promise<void> {
+  try {
+    await setDoc(doc(db, 'users', w.id), {
+      ownerUid: w.ownerUid || w.id,
+      employeeCode: w.employeeCode,
+      fullName: w.fullName,
+      role: w.role,
+      siteId: w.siteId,
+      ...(w.teamId ? { teamId: w.teamId } : {}),
+      trade: w.trade,
+      status: w.status,
+      dailyRate: w.dailyRate,
+      dailyAllowance: w.dailyAllowance,
+      mustChangePin: w.mustChangePin,
+      deviceBound: w.deviceBound,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `users/${w.id}`);
+  }
+}
+
 export async function syncImportedWorkersToFirestore(
   workersToSave: WorkerProfile[],
   batchRecord: ImportBatchRecord

@@ -80,6 +80,17 @@ import { AccountManagementPanel } from './AccountManagementPanel';
 import { SiteMapView, type MapMarkerPoint } from './SiteMapView';
 import { SiteSetupWizard } from './SiteSetupWizard';
 import { WorkerImportModal } from './WorkerImportModal';
+import { AddWorkerModal } from './AddWorkerModal';
+import { WorkerPinSheetModal } from './WorkerPinSheetModal';
+import { LIVE_MODE } from './AuthScreen';
+import {
+  issueWorkerCredentials,
+  resetWorkerDevice,
+  roleGetsPin,
+  setWorkerCredentialActive,
+  type IssuedCredential,
+} from '../lib/workerCredentials';
+import { KeyRound, UserPlus } from 'lucide-react';
 import { LiveSiteMapPanel } from './LiveSiteMapPanel';
 import { ApprovalsCenterPanel } from './ApprovalsCenterPanel';
 import { HolidaysManagerPanel } from './HolidaysManagerPanel';
@@ -135,7 +146,8 @@ interface WebAdminShellProps {
     siteId: string;
     fileName: string;
     preview: ReturnType<typeof evaluateWorkerImportRows>;
-  }) => void;
+  }) => WorkerProfile[] | void;
+  onCreateWorker: (worker: WorkerProfile) => void;
   onUndoImportBatch: (batchId: string) => void;
   holidays: HolidayRecord[];
   onSaveHoliday: (holiday: HolidayRecord, isNew: boolean) => void;
@@ -313,6 +325,7 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
   attendanceEvents,
   importBatches,
   onConfirmWorkerImport,
+  onCreateWorker,
   onUndoImportBatch,
   holidays,
   onSaveHoliday,
@@ -386,7 +399,31 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
     mode: 'create',
   });
   const [showImportModal, setShowImportModal] = useState(false);
+  const [showAddWorkerModal, setShowAddWorkerModal] = useState(false);
+  const [pinSheet, setPinSheet] = useState<{
+    title: string;
+    rows: IssuedCredential[];
+    error: string | null;
+  } | null>(null);
+  const [credBusyId, setCredBusyId] = useState<string | null>(null);
   const [siteNotice, setSiteNotice] = useState<string | null>(null);
+
+  /** Cấp PIN cho danh sách nhân sự (chỉ bản dùng thật) rồi hiện phiếu tài khoản. */
+  const issuePinsAndShow = async (list: WorkerProfile[], title: string, reissue = false) => {
+    if (!LIVE_MODE) return;
+    try {
+      const rows = await issueWorkerCredentials(list, reissue);
+      setPinSheet({ title, rows, error: null });
+    } catch (err) {
+      setPinSheet({
+        title,
+        rows: [],
+        error:
+          (err instanceof Error ? err.message : 'Không thể cấp PIN.') +
+          ' Hồ sơ nhân sự đã được lưu; bấm "Cấp lại PIN" ở dòng nhân sự để cấp sau.',
+      });
+    }
+  };
   const [workerNotice, setWorkerNotice] = useState<string | null>(null);
 
   const activeSite = sites.find((s) => s.id === selectedSiteId) || sites[0];
@@ -1254,15 +1291,26 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
                 </div>
 
                 {canManageWorkers && (
-                  <button
-                    type="button"
-                    data-testid="open-excel-import-btn"
-                    onClick={() => setShowImportModal(true)}
-                    className="min-h-[42px] px-4 rounded-lg bg-[#0B4A7D] text-white text-sm font-semibold hover:bg-[#083861] transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0"
-                  >
-                    <FileSpreadsheet className="w-4 h-4" />
-                    <span>Nhập từ Excel / CSV</span>
-                  </button>
+                  <div className="flex flex-wrap gap-2 shrink-0">
+                    <button
+                      type="button"
+                      data-testid="open-add-worker-btn"
+                      onClick={() => setShowAddWorkerModal(true)}
+                      className="min-h-[42px] px-4 rounded-lg border border-[#0B4A7D] text-[#0B4A7D] dark:text-sky-300 text-sm font-semibold hover:bg-[#EBF4FB] dark:hover:bg-[#0B4A7D]/25 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+                    >
+                      <UserPlus className="w-4 h-4" />
+                      <span>Thêm nhân sự</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="open-excel-import-btn"
+                      onClick={() => setShowImportModal(true)}
+                      className="min-h-[42px] px-4 rounded-lg bg-[#0B4A7D] text-white text-sm font-semibold hover:bg-[#083861] transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+                    >
+                      <FileSpreadsheet className="w-4 h-4" />
+                      <span>Nhập từ Excel / CSV</span>
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -1368,6 +1416,7 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
                           TC {Math.round(otPolicy.weekdayMultiplier * 100)}%/h
                         </th>
                         <th className="py-3 px-4 font-semibold">Trạng thái</th>
+                        {LIVE_MODE && canManageWorkers && <th className="py-3 px-4 font-semibold">Tài khoản PIN</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1417,12 +1466,52 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
                                 {w.status === 'ACTIVE' ? 'Hoạt động' : 'Tạm khóa'}
                               </span>
                             </td>
+                            {LIVE_MODE && canManageWorkers && (
+                              <td className="py-2.5 px-4 text-xs whitespace-nowrap">
+                                {roleGetsPin(w.role) ? (
+                                  <div className="flex items-center gap-3">
+                                    <button
+                                      type="button"
+                                      disabled={credBusyId === w.id}
+                                      onClick={() => {
+                                        if (!window.confirm(`Cấp lại PIN cho ${w.fullName}? PIN cũ sẽ không còn dùng được.`)) return;
+                                        setCredBusyId(w.id);
+                                        void issuePinsAndShow([w], `Phiếu tài khoản — ${w.fullName}`, true).finally(() =>
+                                          setCredBusyId(null)
+                                        );
+                                      }}
+                                      className="inline-flex items-center gap-1 font-semibold text-[#0B4A7D] dark:text-sky-300 hover:underline disabled:opacity-50"
+                                    >
+                                      <KeyRound className="w-3.5 h-3.5" /> Cấp lại PIN
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={credBusyId === w.id}
+                                      onClick={() => {
+                                        setCredBusyId(w.id);
+                                        resetWorkerDevice(w.id)
+                                          .then(() => setWorkerNotice(`Đã mở khóa thiết bị cho ${w.fullName}. Họ có thể đăng nhập trên điện thoại mới.`))
+                                          .catch((err: unknown) =>
+                                            setWorkerNotice(err instanceof Error ? err.message : 'Không thể mở khóa thiết bị.')
+                                          )
+                                          .finally(() => setCredBusyId(null));
+                                      }}
+                                      className="inline-flex items-center gap-1 font-semibold text-slate-600 dark:text-slate-300 hover:underline disabled:opacity-50"
+                                    >
+                                      <Smartphone className="w-3.5 h-3.5" /> Mở khóa máy
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-400">Đăng nhập Google</span>
+                                )}
+                              </td>
+                            )}
                           </tr>
                         );
                       })}
                       {filteredWorkers.length === 0 && (
                         <tr>
-                          <td colSpan={canSeePii ? 8 : 7} className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                          <td colSpan={(canSeePii ? 8 : 7) + (LIVE_MODE && canManageWorkers ? 1 : 0)} className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
                             Không tìm thấy nhân sự phù hợp với bộ lọc hiện tại.
                           </td>
                         </tr>
@@ -1757,12 +1846,41 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
           existingWorkers={workers}
           onClose={() => setShowImportModal(false)}
           onConfirmImport={({ fileName, preview }) => {
-            onConfirmWorkerImport({ siteId: activeSite.id, fileName, preview });
+            const created = onConfirmWorkerImport({ siteId: activeSite.id, fileName, preview });
             setWorkerNotice(
               `Đã nhập thành công từ ${fileName}: +${preview.createCount} nhân sự mới, ${preview.updateCount} cập nhật (bỏ qua ${preview.errorCount} lỗi & ${preview.skipCount} trùng).`
             );
             setShowImportModal(false);
+            if (LIVE_MODE && created && created.length > 0) {
+              void issuePinsAndShow(created, `Phiếu tài khoản — nhập từ ${fileName}`);
+            }
           }}
+        />
+      )}
+
+      {/* THÊM NHÂN SỰ THỦ CÔNG → tự cấp PIN */}
+      {showAddWorkerModal && activeSite && (
+        <AddWorkerModal
+          site={activeSite}
+          teams={teams}
+          existingWorkers={workers}
+          onClose={() => setShowAddWorkerModal(false)}
+          onSubmit={(worker) => {
+            onCreateWorker(worker);
+            setShowAddWorkerModal(false);
+            setWorkerNotice(`Đã thêm nhân sự ${worker.fullName} (${worker.employeeCode}).`);
+            if (LIVE_MODE) void issuePinsAndShow([worker], `Phiếu tài khoản — ${worker.fullName}`);
+          }}
+        />
+      )}
+
+      {/* PHIẾU TÀI KHOẢN: SĐT + PIN (hiện một lần) */}
+      {pinSheet && (
+        <WorkerPinSheetModal
+          title={pinSheet.title}
+          rows={pinSheet.rows}
+          error={pinSheet.error}
+          onClose={() => setPinSheet(null)}
         />
       )}
     </div>
