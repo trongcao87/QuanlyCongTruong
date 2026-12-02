@@ -698,6 +698,25 @@ export default function App() {
     }
   };
 
+  const handleDeleteSite = (siteId: string): boolean => {
+    const target = sites.find((s) => s.id === siteId);
+    const remaining = sites.filter((s) => s.id !== siteId && s.status !== 'COMPLETED');
+    if (!target || remaining.length === 0) return false;
+    const archived: Site = { ...target, status: 'COMPLETED' };
+    setSites((prev) => prev.map((s) => (s.id === siteId ? archived : s)));
+    if (selectedSiteId === siteId) setSelectedSiteId(remaining[0].id);
+    appendAudit(
+      'ARCHIVE_SITE',
+      'sites',
+      siteId,
+      `Xóa (lưu trữ) công trường ${target.code} — ${target.name}. Dữ liệu chấm công cũ được giữ nguyên.`
+    );
+    if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
+      void createSiteInFirestore(archived).catch(() => undefined);
+    }
+    return true;
+  };
+
   const handleRecordAttendanceEvents = useCallback(
     (incoming: AttendanceEvent[]) => {
       if (incoming.length === 0) return;
@@ -1810,11 +1829,16 @@ export default function App() {
   };
 
   // Enforce site access scope for current session
+  // Công trường đã xóa được lưu trữ (status COMPLETED) — ẩn khỏi mọi danh sách nhưng không mất dữ liệu.
+  const liveSites = useMemo(() => {
+    const visible = sites.filter((s) => s.status !== 'COMPLETED');
+    return visible.length > 0 ? visible : sites;
+  }, [sites]);
   const accessibleSites = useMemo(() => {
-    if (!sessionUser) return sites;
-    const allowed = sites.filter((s) => canAccessSite(sessionUser, s.id));
-    return allowed.length > 0 ? allowed : [sites[0]];
-  }, [sites, sessionUser]);
+    if (!sessionUser) return liveSites;
+    const allowed = liveSites.filter((s) => canAccessSite(sessionUser, s.id));
+    return allowed.length > 0 ? allowed : [liveSites[0]];
+  }, [liveSites, sessionUser]);
 
   const activeSite =
     accessibleSites.find((s) => s.id === selectedSiteId) || accessibleSites[0] || sites[0];
@@ -1911,11 +1935,12 @@ export default function App() {
           onRestoreAdminSession={handleRestoreAdminSession}
           company={SEED_COMPANY}
           sites={accessibleSites}
-          allSites={sites}
+          allSites={liveSites}
           siteZones={siteZones}
           selectedSiteId={activeSite.id}
           onSelectSiteId={setSelectedSiteId}
           onActivateSiteWizard={handleActivateSiteWizard}
+          onDeleteSite={handleDeleteSite}
           shifts={shifts}
           teams={teams}
           workers={workers}

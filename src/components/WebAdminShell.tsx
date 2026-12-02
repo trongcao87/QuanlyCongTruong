@@ -90,7 +90,7 @@ import {
   setWorkerCredentialActive,
   type IssuedCredential,
 } from '../lib/workerCredentials';
-import { KeyRound, UserPlus } from 'lucide-react';
+import { KeyRound, UserPlus, Trash2 } from 'lucide-react';
 import { issueDemoCredentials } from '../lib/demoCredentials';
 import { LiveSiteMapPanel } from './LiveSiteMapPanel';
 import { ApprovalsCenterPanel } from './ApprovalsCenterPanel';
@@ -133,6 +133,7 @@ interface WebAdminShellProps {
   siteZones: SiteZone[];
   selectedSiteId: string;
   onSelectSiteId: (id: string) => void;
+  onDeleteSite: (siteId: string) => boolean;
   onActivateSiteWizard: (payload: {
     site: Omit<Site, 'id' | 'companyId' | 'shiftTemplateId'> & { id?: string };
     zone: Omit<SiteZone, 'id' | 'siteId'>;
@@ -320,6 +321,7 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
   selectedSiteId,
   onSelectSiteId,
   onActivateSiteWizard,
+  onDeleteSite,
   shifts,
   teams,
   workers,
@@ -408,6 +410,7 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
   } | null>(null);
   const [credBusyId, setCredBusyId] = useState<string | null>(null);
   const [siteNotice, setSiteNotice] = useState<string | null>(null);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
   /** Cấp PIN cho danh sách nhân sự (chỉ bản dùng thật) rồi hiện phiếu tài khoản. */
   const issuePinsAndShow = async (list: WorkerProfile[], title: string, reissue = false) => {
@@ -1083,11 +1086,11 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
                 {multiSiteMetrics.map((m) => {
                   const selected = m.site.id === activeSite.id;
                   return (
+                    <div key={m.site.id} className="flex flex-col">
                     <button
-                      key={m.site.id}
                       type="button"
                       onClick={() => onSelectSiteId(m.site.id)}
-                      className={`text-left rounded-xl p-5 border transition-colors ${
+                      className={`text-left rounded-xl p-5 border transition-colors flex-1 ${
                         selected
                           ? 'bg-white dark:bg-slate-900 border-[#0B4A7D] ring-1 ring-[#0B4A7D]/25'
                           : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
@@ -1124,6 +1127,65 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
                         </span>
                       </div>
                     </button>
+                    {canConfigureSites && (
+                      <div className="mt-1.5 flex flex-wrap items-center justify-end gap-2">
+                        {deleteConfirmId === m.site.id ? (
+                          <>
+                            <span className="text-xs text-red-700 dark:text-red-400 mr-auto">
+                              Xóa {m.site.code}? Dữ liệu chấm công cũ vẫn được giữ.
+                            </span>
+                            <button
+                              type="button"
+                              data-testid={`confirm-delete-site-${m.site.code}`}
+                              onClick={() => {
+                                const ok = onDeleteSite(m.site.id);
+                                setDeleteConfirmId(null);
+                                setSiteNotice(
+                                  ok
+                                    ? `Đã xóa công trường ${m.site.code} — ${m.site.name}.`
+                                    : 'Không thể xóa: cần giữ lại ít nhất một công trường.'
+                                );
+                              }}
+                              className="min-h-[32px] px-3 rounded-lg bg-red-600 text-white text-xs font-semibold hover:bg-red-700"
+                            >
+                              Xác nhận xóa
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDeleteConfirmId(null)}
+                              className="min-h-[32px] px-3 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                            >
+                              Hủy
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              data-testid={`edit-site-${m.site.code}`}
+                              onClick={() => {
+                                onSelectSiteId(m.site.id);
+                                setSiteWizard({ open: true, mode: 'edit' });
+                              }}
+                              className="min-h-[32px] px-3 rounded-lg border border-[#0B4A7D] text-[#0B4A7D] dark:text-sky-300 text-xs font-semibold hover:bg-[#EBF4FB] dark:hover:bg-[#0B4A7D]/25 inline-flex items-center gap-1.5"
+                            >
+                              <Sliders className="w-3.5 h-3.5" />
+                              Sửa
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`delete-site-${m.site.code}`}
+                              onClick={() => setDeleteConfirmId(m.site.id)}
+                              className="min-h-[32px] px-3 rounded-lg border border-red-300 dark:border-red-900 text-red-700 dark:text-red-400 text-xs font-semibold hover:bg-red-50 dark:hover:bg-red-950/30 inline-flex items-center gap-1.5"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Xóa
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                    </div>
                   );
                 })}
               </div>
