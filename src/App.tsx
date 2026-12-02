@@ -3,6 +3,8 @@ import {
   onAuthStateChanged,
   signInWithCustomToken,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -412,6 +414,11 @@ export default function App() {
 
   // Firebase Auth listener
   useEffect(() => {
+    void getRedirectResult(auth).catch((err: unknown) => {
+      setAuthError(
+        err instanceof Error ? `Không thể đăng nhập Google: ${err.message}` : 'Không thể đăng nhập bằng Google.'
+      );
+    });
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       if (!user) {
@@ -500,11 +507,23 @@ export default function App() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setAuthError(
-        err instanceof Error
-          ? `Không thể đăng nhập Google: ${err.message}`
-          : 'Không thể đăng nhập bằng Google. Vui lòng thử lại.'
-      );
+      const code = (err as { code?: string } | null)?.code || '';
+      // Điện thoại / PWA hay chặn cửa sổ popup → chuyển sang đăng nhập chuyển trang.
+      if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (err2) {
+          err = err2;
+        }
+      }
+      if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
+        setAuthError(
+          err instanceof Error
+            ? `Không thể đăng nhập Google: ${err.message}`
+            : 'Không thể đăng nhập bằng Google. Vui lòng thử lại.'
+        );
+      }
     } finally {
       setGoogleLoading(false);
     }
@@ -1816,7 +1835,11 @@ export default function App() {
     );
 
     if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
-      void saveSiteZoneInFirestore(newZone).catch(() => undefined);
+      if (site) cloudWrite('thông tin công trường', createSiteInFirestore({ ...site, centerLat: payload.centerLat, centerLng: payload.centerLng }));
+      siteZones
+        .filter((z) => z.siteId === payload.siteId && z.status === 'ACTIVE')
+        .forEach((old) => cloudWrite('ranh giới cũ', saveSiteZoneInFirestore({ ...old, status: 'DRAFT' })));
+      cloudWrite('ranh giới đi bộ', saveSiteZoneInFirestore(newZone));
     }
   };
 
@@ -1928,7 +1951,7 @@ export default function App() {
         >
           <span>
             {syncAlert ||
-              'Phiên đăng nhập bằng SĐT + PIN (bản demo) không có tài khoản đám mây: thay đổi chỉ lưu tạm trên trình duyệt này, tải lại trang sẽ mất. Đăng nhập "Google Cloud Admin" để đồng bộ lên hệ thống.'}
+              'Phiên đăng nhập bằng SĐT + PIN (bản demo) không có tài khoản đám mây: thay đổi chỉ lưu tạm trên trình duyệt này, tải lại trang sẽ mất. Đăng xuất rồi đăng nhập "Google Cloud Admin" để đồng bộ lên hệ thống.'}
           </span>
           <button
             type="button"
