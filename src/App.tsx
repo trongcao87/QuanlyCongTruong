@@ -130,6 +130,7 @@ import {
 import { applyWorkerImportPreview, type evaluateWorkerImportRows } from './shared/excelImport';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { AuthScreen, type PinAuthSuccess } from './components/AuthScreen';
+import { findDemoCredential } from './lib/demoCredentials';
 import { ConsentModal } from './components/ConsentModal';
 import { WebAdminShell } from './components/WebAdminShell';
 import { MobileWorkerShell } from './components/MobileWorkerShell';
@@ -1848,6 +1849,29 @@ export default function App() {
         <AuthScreen
           onGoogleLogin={handleGoogleLogin}
           onPinLoginSuccess={(data) => void handlePinLoginSuccess(data)}
+          onDemoPinLogin={(phone, pin) => {
+            const cred = findDemoCredential(phone, pin);
+            const w = cred ? workers.find((x) => x.id === cred.workerId) : undefined;
+            if (!cred || !w) return false;
+            if (w.status !== 'ACTIVE') {
+              setAuthError('Tài khoản đang bị tạm khóa. Liên hệ Ban chỉ huy.');
+              return true;
+            }
+            void handlePinLoginSuccess({
+              accessToken: `demo-${w.id}`,
+              user: {
+                id: w.id,
+                phone,
+                fullName: w.fullName,
+                role: w.role,
+                siteId: w.siteId,
+                teamId: w.teamId ?? null,
+                mustChangePin: false,
+                deviceBound: false,
+              },
+            });
+            return true;
+          }}
           onDemoEnter={(role) => {
             const matched = workers.find((w) => w.role === role) || workers[0];
             const isGlobal = role === 'ADMIN' || role === 'ACCOUNTANT';

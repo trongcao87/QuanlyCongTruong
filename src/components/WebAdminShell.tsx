@@ -91,6 +91,7 @@ import {
   type IssuedCredential,
 } from '../lib/workerCredentials';
 import { KeyRound, UserPlus } from 'lucide-react';
+import { issueDemoCredentials } from '../lib/demoCredentials';
 import { LiveSiteMapPanel } from './LiveSiteMapPanel';
 import { ApprovalsCenterPanel } from './ApprovalsCenterPanel';
 import { HolidaysManagerPanel } from './HolidaysManagerPanel';
@@ -410,9 +411,9 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
 
   /** Cấp PIN cho danh sách nhân sự (chỉ bản dùng thật) rồi hiện phiếu tài khoản. */
   const issuePinsAndShow = async (list: WorkerProfile[], title: string, reissue = false) => {
-    if (!LIVE_MODE) return;
     try {
-      const rows = await issueWorkerCredentials(list, reissue);
+      // Bản demo: PIN lưu trong bộ nhớ trình duyệt; bản dùng thật: server + Firestore.
+      const rows = LIVE_MODE ? await issueWorkerCredentials(list, reissue) : issueDemoCredentials(list, reissue);
       setPinSheet({ title, rows, error: null });
     } catch (err) {
       setPinSheet({
@@ -1416,7 +1417,7 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
                           TC {Math.round(otPolicy.weekdayMultiplier * 100)}%/h
                         </th>
                         <th className="py-3 px-4 font-semibold">Trạng thái</th>
-                        {LIVE_MODE && canManageWorkers && <th className="py-3 px-4 font-semibold">Tài khoản PIN</th>}
+                        {canManageWorkers && <th className="py-3 px-4 font-semibold">Tài khoản PIN</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1466,7 +1467,7 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
                                 {w.status === 'ACTIVE' ? 'Hoạt động' : 'Tạm khóa'}
                               </span>
                             </td>
-                            {LIVE_MODE && canManageWorkers && (
+                            {canManageWorkers && (
                               <td className="py-2.5 px-4 text-xs whitespace-nowrap">
                                 {roleGetsPin(w.role) ? (
                                   <div className="flex items-center gap-3">
@@ -1488,6 +1489,10 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
                                       type="button"
                                       disabled={credBusyId === w.id}
                                       onClick={() => {
+                                        if (!LIVE_MODE) {
+                                          setWorkerNotice(`Bản demo: thiết bị của ${w.fullName} chưa bị khóa. Bản dùng thật khóa mỗi tài khoản vào 1 điện thoại và Admin mở khóa tại đây.`);
+                                          return;
+                                        }
                                         setCredBusyId(w.id);
                                         resetWorkerDevice(w.id)
                                           .then(() => setWorkerNotice(`Đã mở khóa thiết bị cho ${w.fullName}. Họ có thể đăng nhập trên điện thoại mới.`))
@@ -1511,7 +1516,7 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
                       })}
                       {filteredWorkers.length === 0 && (
                         <tr>
-                          <td colSpan={(canSeePii ? 8 : 7) + (LIVE_MODE && canManageWorkers ? 1 : 0)} className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                          <td colSpan={(canSeePii ? 8 : 7) + (canManageWorkers ? 1 : 0)} className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
                             Không tìm thấy nhân sự phù hợp với bộ lọc hiện tại.
                           </td>
                         </tr>
@@ -1851,7 +1856,7 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
               `Đã nhập thành công từ ${fileName}: +${preview.createCount} nhân sự mới, ${preview.updateCount} cập nhật (bỏ qua ${preview.errorCount} lỗi & ${preview.skipCount} trùng).`
             );
             setShowImportModal(false);
-            if (LIVE_MODE && created && created.length > 0) {
+            if (created && created.length > 0) {
               void issuePinsAndShow(created, `Phiếu tài khoản — nhập từ ${fileName}`);
             }
           }}
@@ -1869,7 +1874,7 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
             onCreateWorker(worker);
             setShowAddWorkerModal(false);
             setWorkerNotice(`Đã thêm nhân sự ${worker.fullName} (${worker.employeeCode}).`);
-            if (LIVE_MODE) void issuePinsAndShow([worker], `Phiếu tài khoản — ${worker.fullName}`);
+            void issuePinsAndShow([worker], `Phiếu tài khoản — ${worker.fullName}`);
           }}
         />
       )}

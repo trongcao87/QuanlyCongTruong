@@ -47,6 +47,8 @@ interface AuthScreenProps {
   onGoogleLogin: () => Promise<void>;
   onPinLoginSuccess: (data: PinAuthSuccess) => void;
   onDemoEnter: (role: UserRole) => void;
+  /** Bản demo: đăng nhập bằng PIN vừa cấp cho nhân sự tạo trong phiên (trả true nếu đã xử lý). */
+  onDemoPinLogin?: (phone: string, pin: string) => boolean;
   googleLoading: boolean;
   authError: string | null;
   darkMode: boolean;
@@ -64,6 +66,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onGoogleLogin,
   onPinLoginSuccess,
   onDemoEnter,
+  onDemoPinLogin,
   googleLoading,
   authError,
   darkMode,
@@ -81,6 +84,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setPinLoading(true);
     try {
       const normalizedPhone = phone.trim().replace(/[\s.-]/g, '').replace(/^\+84/, '0');
+      if (!LIVE_MODE && onDemoPinLogin?.(normalizedPhone, pin.trim())) return;
       const res = await fetch('/api/v1/auth/pin-login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -115,6 +119,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-white">
             Công trường ảo
           </span>
+          {!LIVE_MODE && (
+            <span className="ml-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 text-[11px] font-bold tracking-wide">
+              BẢN DEMO
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-3">
