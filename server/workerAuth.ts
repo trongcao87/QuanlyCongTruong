@@ -1,8 +1,8 @@
 import type { Express, Request, Response } from 'express';
 import { z } from 'zod';
-import { cert, getApps, initializeApp, type App } from 'firebase-admin/app';
-import { getAuth } from 'firebase-admin/auth';
-import { getFirestore, type Firestore } from 'firebase-admin/firestore';
+import type { App } from 'firebase-admin/app';
+import type { Auth } from 'firebase-admin/auth';
+import type { Firestore } from 'firebase-admin/firestore';
 import { generatePin, hashPin, verifyPin, isWeakPin } from './pinCrypto.ts';
 
 // ---------------------------------------------------------------------------
@@ -56,8 +56,11 @@ export function isAdminConfigured(): boolean {
   return readServiceAccount() !== null;
 }
 
-function getAdminApp(): App {
+// Nạp firebase-admin bằng import() động: bản demo (không có khóa dịch vụ) không bao giờ
+// nạp gói này, tránh lỗi ERR_REQUIRE_ESM (jwks-rsa → jose) khi hàm serverless khởi động.
+async function getAdminApp(): Promise<App> {
   if (adminApp) return adminApp;
+  const { cert, getApps, initializeApp } = await import('firebase-admin/app');
   const existing = getApps().find((a) => a.name === 'worker-auth');
   if (existing) {
     adminApp = existing;
@@ -69,8 +72,14 @@ function getAdminApp(): App {
   return adminApp;
 }
 
-function getDb(): Firestore {
-  return getFirestore(getAdminApp(), FIRESTORE_DB_ID);
+async function getAdminAuth(): Promise<Auth> {
+  const { getAuth } = await import('firebase-admin/auth');
+  return getAuth(await getAdminApp());
+}
+
+async function getDb(): Promise<Firestore> {
+  const { getFirestore } = await import('firebase-admin/firestore');
+  return getFirestore(await getAdminApp(), FIRESTORE_DB_ID);
 }
 
 // ---------------------------------------------------------------------------
@@ -83,19 +92,19 @@ export interface CredentialStore {
 }
 
 class FirestoreCredentialStore implements CredentialStore {
-  private col() {
-    return getDb().collection('worker_credentials');
+  private async col() {
+    return (await getDb()).collection('worker_credentials');
   }
   async getById(workerId: string) {
-    const snap = await this.col().doc(workerId).get();
+    const snap = await (await this.col()).doc(workerId).get();
     return snap.exists ? (snap.data() as CredentialRecord) : null;
   }
   async getByPhone(phone: string) {
-    const q = await this.col().where('phone', '==', phone).limit(1).get();
+    const q = await (await this.col()).where('phone', '==', phone).limit(1).get();
     return q.empty ? null : (q.docs[0].data() as CredentialRecord);
   }
   async save(rec: CredentialRecord) {
-    await this.col().doc(rec.workerId).set(rec);
+    await (await this.col()).doc(rec.workerId).set(rec);
   }
 }
 
@@ -148,7 +157,7 @@ async function requireAdmin(req: Request): Promise<void> {
   if (!token) throw new HttpError(401, 'UNAUTHORIZED', 'Thiếu thông tin đăng nhập quản trị.');
   let decoded;
   try {
-    decoded = await getAuth(getAdminApp()).verifyIdToken(token);
+    decoded = await (await getAdminAuth()).verifyIdToken(token);
   } catch {
     throw new HttpError(401, 'UNAUTHORIZED', 'Phiên đăng nhập quản trị không hợp lệ hoặc đã hết hạn.');
   }
@@ -156,7 +165,7 @@ async function requireAdmin(req: Request): Promise<void> {
     throw new HttpError(403, 'FORBIDDEN', 'Tài khoản chưa xác minh email.');
   }
   if ((decoded.email || '').toLowerCase() === BOOTSTRAP_ADMIN_EMAIL) return;
-  const adminDoc = await getDb().collection('admins').doc(decoded.uid).get();
+  const adminDoc = await (await getDb()).collection('admins').doc(decoded.uid).get();
   if (!adminDoc.exists) throw new HttpError(403, 'FORBIDDEN', 'Chỉ Admin mới được thực hiện thao tác này.');
 }
 
@@ -333,7 +342,7 @@ export async function tryCredentialLogin(
   }
   const customToken = deps.mintToken
     ? await deps.mintToken(rec)
-    : await getAuth(getAdminApp()).createCustomToken(rec.workerId, {
+    : await (await getAdminAuth()).createCustomToken(rec.workerId, {
         workerPin: true,
         role: rec.role,
         siteId: rec.siteId,
@@ -369,7 +378,7 @@ function plain(data: Record<string, unknown>): Record<string, unknown> {
 }
 
 async function loadBootstrap(rec: CredentialRecord): Promise<Record<string, unknown>> {
-  const db = getDb();
+  const db = await getDb();
   const [siteSnap, zones, shifts, teams, meSnap] = await Promise.all([
     db.collection('sites').doc(rec.siteId).get(),
     db.collection('site_zones').where('siteId', '==', rec.siteId).get(),
@@ -461,7 +470,7 @@ export function registerWorkerAuthRoutes(app: Express) {
       if (!token) return res.status(401).json({ code: 'UNAUTHORIZED', message: 'Phiên đã hết hạn. Vui lòng đăng nhập lại.' });
       let decoded;
       try {
-        decoded = await getAuth(getAdminApp()).verifyIdToken(token);
+        decoded = await (await getAdminAuth()).verifyIdToken(token);
       } catch {
         return res.status(401).json({ code: 'UNAUTHORIZED', message: 'Phiên đã hết hạn. Vui lòng đăng nhập lại.' });
       }
