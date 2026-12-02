@@ -45,6 +45,7 @@ import {
   saveDeviceBindingInFirestore,
   resolveSecurityFlagInFirestore,
 } from './lib/firebase';
+import { normalizeZones } from './shared/zoneNormalize';
 import {
   SEED_COMPANY,
   SEED_SITES,
@@ -343,7 +344,7 @@ export default function App() {
         setSites(fsSites);
         setSelectedSiteId((prev) => (fsSites.some((s) => s.id === prev) ? prev : fsSites[0].id));
       }
-      if (fsZones.length > 0) setSiteZones(fsZones);
+      if (fsZones.length > 0) setSiteZones(normalizeZones(fsZones));
       if (fsShifts.length > 0) setShifts(fsShifts);
       if (fsTeams.length > 0) setTeams(fsTeams);
       if (fsUsers.length > 0) setWorkers(fsUsers);
@@ -519,7 +520,7 @@ export default function App() {
         return Array.from(map.values());
       };
       if (b.site) setSites((prev) => upsert(prev, [b.site as Site]));
-      if (b.zones?.length) setSiteZones((prev) => upsert(prev, b.zones as SiteZone[]));
+      if (b.zones?.length) setSiteZones((prev) => upsert(prev, normalizeZones(b.zones as SiteZone[])));
       if (b.shifts?.length) setShifts((prev) => upsert(prev, b.shifts as ShiftTemplate[]));
       if (b.teams?.length) setTeams((prev) => upsert(prev, b.teams as Team[]));
       const people = [...(b.members || []), ...(b.me ? [b.me] : [])];
@@ -693,6 +694,12 @@ export default function App() {
 
     if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
       void createSiteInFirestore(savedSite).catch(() => undefined);
+      // Bản ranh giới cũ phải chuyển DRAFT trên đám mây, nếu không sau khi tải lại sẽ có 2 bản ACTIVE.
+      for (const old of siteZones) {
+        if (old.siteId === siteId && old.id !== savedZone.id && old.status === 'ACTIVE') {
+          void saveSiteZoneInFirestore({ ...old, status: 'DRAFT' }).catch(() => undefined);
+        }
+      }
       void saveSiteZoneInFirestore(savedZone).catch(() => undefined);
       void saveShiftTemplateInFirestore(savedShift).catch(() => undefined);
     }
