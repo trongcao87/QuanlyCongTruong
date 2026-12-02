@@ -38,11 +38,15 @@ interface GpsSimulatorBarProps {
 }
 
 const TIME_PRESETS = [
+  { label: 'Giờ thực (đồng hồ máy chủ)', value: '' },
+  { label: '05:30 (Chưa đến giờ)', value: '05:30' },
   { label: '07:05 (Sáng đúng giờ)', value: '07:05' },
   { label: '07:22 (Sáng muộn 22p)', value: '07:22' },
   { label: '11:02 (Ra về trưa)', value: '11:02' },
   { label: '13:05 (Vào ca chiều)', value: '13:05' },
   { label: '17:08 (Ra về chiều)', value: '17:08' },
+  { label: '19:00 (Tăng ca nếu có lệnh)', value: '19:00' },
+  { label: '23:30 (Hết giờ làm việc)', value: '23:30' },
 ];
 
 const ABSENCE_PRESETS = [

@@ -63,6 +63,9 @@ import {
   type DeviceBindingRecord,
 } from '../shared/types';
 import { calculateWorkerOvertimeSummary } from '../shared/overtime';
+import { computeShiftPhase } from '../shared/shiftPhase';
+import { useVnClock } from '../lib/vnClock';
+import { LIVE_MODE } from './AuthScreen';
 import {
   calculateAbsenceDeductionUnits,
   evaluateAttendanceDay,
@@ -261,12 +264,12 @@ export const MobileWorkerShell: React.FC<MobileWorkerShellProps> = ({
 
   // Sprint 1: Live GPS / Simulator, Offline Queue, Selfie Modal & Interactive Map Modal
   const [sim, setSim] = useState<GpsSimulatorState>({
-    useSimulated: true,
+    useSimulated: !LIVE_MODE, // bản dịch vụ thật luôn dùng GPS thật
     northOffsetM: 0,
     eastOffsetM: 0,
     accuracyM: 10,
     isMocked: false,
-    simulatedTimeStr: '07:05',
+    simulatedTimeStr: '', // '' = giờ thật (đồng hồ máy chủ); có giá trị = giờ giả lập để thử nghiệm
     absenceGapMin: 0,
     offlineMode: false,
     autoCheckInEnabled: false,
@@ -292,7 +295,10 @@ export const MobileWorkerShell: React.FC<MobileWorkerShellProps> = ({
     workers[0];
   const myOtSummary = calculateWorkerOvertimeSummary(myProfile, otOrders, otPolicy);
 
-  const todayDateStr = serverTime?.dateStr || '2026-12-02';
+  // Đồng hồ thời gian thực neo giờ máy chủ; giờ giả lập (thanh thử nghiệm) chỉ dùng khi được chọn.
+  const clock = useVnClock(serverTime);
+  const nowTimeStr = sim.simulatedTimeStr || clock.timeStr;
+  const todayDateStr = clock.dateStr;
 
   // Compute current GPS coordinates (simulated offset around siteZone center or real browser GPS)
   const currentCoords = useMemo(() => {
@@ -382,20 +388,37 @@ export const MobileWorkerShell: React.FC<MobileWorkerShellProps> = ({
 
   const slotWindows = useMemo(() => getShiftSlotWindows(shift), [shift]);
 
+  // Pha làm việc theo giờ thật + lệnh tăng ca đã duyệt (cửa sổ chấm công cố định theo ca)
+  const phaseInfo = useMemo(
+    () =>
+      computeShiftPhase({
+        timeStr: nowTimeStr,
+        shift,
+        slots: daySummary.slots,
+        approvedOvertime: myOtSummary.lines
+          .filter((l) => l.order.date === todayDateStr && l.order.status === 'APPROVED')
+          .map((l) => ({ fromTime: l.order.fromTime, toTime: l.order.toTime })),
+      }),
+    [nowTimeStr, shift, daySummary.slots, myOtSummary.lines, todayDateStr]
+  );
+  /** Chỉ chấm được khi đang trong cửa sổ của một mốc chưa chấm */
+  const canPunch = phaseInfo.punchableSlot !== null && !phaseInfo.punchableAlreadyDone;
+
   const activeSlot: AttendanceSlot = useMemo(() => {
-    const resolved = resolveActiveSlotForTime(sim.simulatedTimeStr, shift, daySummary.slots);
-    if (resolved) return resolved;
+    if (phaseInfo.punchableSlot) return phaseInfo.punchableSlot;
+    if (phaseInfo.nextSlot) return phaseInfo.nextSlot;
     const firstMissing = (['AM_IN', 'AM_OUT', 'PM_IN', 'PM_OUT'] as AttendanceSlot[]).find(
       (s) => !daySummary.slots[s]
     );
     return firstMissing || 'PM_OUT';
-  }, [sim.simulatedTimeStr, shift, daySummary.slots]);
+  }, [phaseInfo, daySummary.slots]);
 
   const activeSlotWindow = slotWindows.find((w) => w.slot === activeSlot) || slotWindows[0];
 
   // Auto GPS check-in (M-04): fires automatically when enabled, valid GPS, inside tolerance, and slot unpunched
   useEffect(() => {
     if (!sim.autoCheckInEnabled) return;
+    if (!canPunch) return;
     if (sim.isMocked || sim.accuracyM > 50 || !geofenceEval.insideWithTolerance) return;
     if (daySummary.slots[activeSlot]) return;
 
@@ -407,7 +430,7 @@ export const MobileWorkerShell: React.FC<MobileWorkerShellProps> = ({
       workerName: currentUser.fullName,
       date: todayDateStr,
       slot: activeSlot,
-      timeStr: sim.simulatedTimeStr,
+      timeStr: nowTimeStr,
       source: 'AUTO_GPS',
       lat: currentCoords.lat,
       lng: currentCoords.lng,
@@ -432,20 +455,21 @@ export const MobileWorkerShell: React.FC<MobileWorkerShellProps> = ({
       });
       setActionNotice({
         tone: 'warning',
-        text: `Đã tự động lưu mốc ${ATTENDANCE_SLOT_LABELS[activeSlot]} (${sim.simulatedTimeStr}) vào hàng đợi Offline.`,
+        text: `Đã tự động lưu mốc ${ATTENDANCE_SLOT_LABELS[activeSlot]} (${nowTimeStr}) vào hàng đợi Offline.`,
       });
     } else {
       onRecordAttendanceEvents([autoEvent]);
       setActionNotice({
         tone: 'success',
-        text: `Tự động chấm công GPS thành công: ${ATTENDANCE_SLOT_LABELS[activeSlot]} lúc ${sim.simulatedTimeStr}.`,
+        text: `Tự động chấm công GPS thành công: ${ATTENDANCE_SLOT_LABELS[activeSlot]} lúc ${nowTimeStr}.`,
       });
     }
   }, [
     sim.autoCheckInEnabled,
+    canPunch,
     sim.isMocked,
     sim.accuracyM,
-    sim.simulatedTimeStr,
+    nowTimeStr,
     sim.offlineMode,
     geofenceEval.insideWithTolerance,
     geofenceEval.insideCore,
@@ -460,6 +484,32 @@ export const MobileWorkerShell: React.FC<MobileWorkerShellProps> = ({
     currentCoords.lng,
     onRecordAttendanceEvents,
   ]);
+
+  // Bản dịch vụ thật: theo dõi GPS thật của điện thoại (không có thanh giả lập).
+  useEffect(() => {
+    if (!LIVE_MODE) return;
+    if (!('geolocation' in navigator)) {
+      setGeoStatus('denied');
+      return;
+    }
+    const id = navigator.geolocation.watchPosition(
+      (pos) => {
+        const accuracy = Math.round(pos.coords.accuracy || 15);
+        setGeoStatus('granted');
+        setRealGpsFix({
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+          accuracyM: accuracy,
+          isMocked: false,
+          capturedAtMs: Date.now(),
+        });
+        setSim((prev) => (prev.accuracyM === accuracy ? prev : { ...prev, accuracyM: accuracy }));
+      },
+      () => setGeoStatus('denied'),
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 20000 }
+    );
+    return () => navigator.geolocation.clearWatch(id);
+  }, []);
 
   const tabs: Array<{ id: MobileTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: 'today', label: 'Hôm nay', icon: Clock },
@@ -521,6 +571,10 @@ export const MobileWorkerShell: React.FC<MobileWorkerShellProps> = ({
   };
 
   const handleInitiateOneTapPunch = () => {
+    if (!canPunch) {
+      setActionNotice({ tone: 'info', text: `${phaseInfo.label}. ${phaseInfo.detail}.` });
+      return;
+    }
     const currentFix: GpsFix = {
       lat: currentCoords.lat,
       lng: currentCoords.lng,
@@ -565,7 +619,7 @@ export const MobileWorkerShell: React.FC<MobileWorkerShellProps> = ({
       workerName: currentUser.fullName,
       date: todayDateStr,
       slot: slotToRecord,
-      timeStr: sim.simulatedTimeStr,
+      timeStr: nowTimeStr,
       source: sim.offlineMode ? 'OFFLINE_SYNC' : 'ONE_TAP',
       lat: currentCoords.lat,
       lng: currentCoords.lng,
@@ -588,7 +642,7 @@ export const MobileWorkerShell: React.FC<MobileWorkerShellProps> = ({
       });
       setActionNotice({
         tone: 'warning',
-        text: `Đã lưu mốc ${ATTENDANCE_SLOT_LABELS[slotToRecord]} (${sim.simulatedTimeStr}) vào hàng đợi Offline. Sẽ tự đồng bộ chống trùng khi có mạng.`,
+        text: `Đã lưu mốc ${ATTENDANCE_SLOT_LABELS[slotToRecord]} (${nowTimeStr}) vào hàng đợi Offline. Sẽ tự đồng bộ chống trùng khi có mạng.`,
       });
       return;
     }
@@ -634,7 +688,7 @@ export const MobileWorkerShell: React.FC<MobileWorkerShellProps> = ({
     onRecordAttendanceEvents([newEvent]);
     setActionNotice({
       tone: 'success',
-      text: `Đã chấm công ${ATTENDANCE_SLOT_LABELS[slotToRecord]} lúc ${sim.simulatedTimeStr} kèm ảnh xác nhận hiện trường.`,
+      text: `Đã chấm công ${ATTENDANCE_SLOT_LABELS[slotToRecord]} lúc ${nowTimeStr} kèm ảnh xác nhận hiện trường.`,
     });
   };
 
@@ -908,7 +962,8 @@ export const MobileWorkerShell: React.FC<MobileWorkerShellProps> = ({
               <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 text-center">
                 <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
                   <span>
-                    {todayDateStr} · {sim.simulatedTimeStr} (VN)
+                    {todayDateStr} · {nowTimeStr} (VN)
+                    {sim.simulatedTimeStr ? ' · giờ thử nghiệm' : clock.synced ? '' : ' · giờ điện thoại'}
                   </span>
                   <span className="font-semibold text-[#0B4A7D] dark:text-sky-300">
                     Công hôm nay: {daySummary.symbol} ({daySummary.workUnits} công)
@@ -949,15 +1004,36 @@ export const MobileWorkerShell: React.FC<MobileWorkerShellProps> = ({
                   </span>
                 </div>
 
-                <p className="mt-4 text-[15px] sm:text-base text-slate-700 dark:text-slate-200">
-                  Mốc kế tiếp:{' '}
-                  <strong className="font-bold text-[#0B4A7D] dark:text-sky-300">
-                    {ATTENDANCE_SLOT_LABELS[activeSlot]}
-                  </strong>
-                  <span className="mx-1.5 text-slate-400" aria-hidden="true">·</span>
-                  <strong className="font-mono tabular-nums font-bold text-[#0B4A7D] dark:text-sky-300">
-                    {activeSlotWindow.targetTime}
-                  </strong>
+                <div
+                  data-testid="shift-phase-chip"
+                  data-phase={phaseInfo.phase}
+                  className={`mt-4 rounded-xl px-3.5 py-2.5 text-left border ${
+                    phaseInfo.phase === 'MORNING' || phaseInfo.phase === 'AFTERNOON'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900 text-emerald-900 dark:text-emerald-200'
+                      : phaseInfo.phase === 'OVERTIME'
+                      ? 'bg-violet-50 dark:bg-violet-950/30 border-violet-200 dark:border-violet-900 text-violet-900 dark:text-violet-200'
+                      : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  <p className="text-sm font-bold">{phaseInfo.label}</p>
+                  <p className="text-xs mt-0.5 opacity-90">{phaseInfo.detail}</p>
+                </div>
+
+                <p className="mt-3 text-[15px] sm:text-base text-slate-700 dark:text-slate-200">
+                  {canPunch ? 'Chấm công bây giờ:' : phaseInfo.nextSlot ? 'Mốc kế tiếp:' : 'Hôm nay:'}{' '}
+                  {phaseInfo.nextSlot || canPunch ? (
+                    <>
+                      <strong className="font-bold text-[#0B4A7D] dark:text-sky-300">
+                        {ATTENDANCE_SLOT_LABELS[activeSlot]}
+                      </strong>
+                      <span className="mx-1.5 text-slate-400" aria-hidden="true">·</span>
+                      <strong className="font-mono tabular-nums font-bold text-[#0B4A7D] dark:text-sky-300">
+                        {activeSlotWindow.targetTime}
+                      </strong>
+                    </>
+                  ) : (
+                    <strong className="font-bold text-[#0B4A7D] dark:text-sky-300">đã hoàn tất các mốc chấm công</strong>
+                  )}
                 </p>
 
                 <button
@@ -1027,13 +1103,20 @@ export const MobileWorkerShell: React.FC<MobileWorkerShellProps> = ({
                 type="button"
                 data-testid="one-tap-checkin-btn"
                 onClick={handleInitiateOneTapPunch}
-                className="w-full h-16 rounded-2xl bg-[#0B4A7D] text-white text-lg sm:text-xl font-bold tracking-wide hover:bg-[#083861] active:scale-[0.99] transition-all"
+                disabled={!canPunch}
+                className="w-full h-16 rounded-2xl bg-[#0B4A7D] text-white text-lg sm:text-xl font-bold tracking-wide hover:bg-[#083861] active:scale-[0.99] transition-all disabled:bg-slate-300 disabled:text-slate-600 dark:disabled:bg-slate-700 dark:disabled:text-slate-400 disabled:cursor-not-allowed disabled:active:scale-100"
               >
-                CHẤM CÔNG · {ATTENDANCE_SLOT_LABELS[activeSlot].toUpperCase()}
+                {canPunch
+                  ? `CHẤM CÔNG · ${ATTENDANCE_SLOT_LABELS[activeSlot].toUpperCase()}`
+                  : phaseInfo.punchableAlreadyDone
+                  ? `ĐÃ CHẤM · ${ATTENDANCE_SLOT_LABELS[activeSlot].toUpperCase()}`
+                  : phaseInfo.nextSlot && phaseInfo.nextOpensAt
+                  ? `${ATTENDANCE_SLOT_LABELS[phaseInfo.nextSlot].toUpperCase()} MỞ LÚC ${phaseInfo.nextOpensAt}`
+                  : 'HẾT GIỜ CHẤM CÔNG'}
               </button>
 
               {/* Mobile Collapsible GPS Simulator (visible < lg so 390px can test all Sprint 1 flows) */}
-              <div className="lg:hidden">
+              <div className={LIVE_MODE ? 'hidden' : 'lg:hidden'}>
                 <button
                   type="button"
                   data-testid="mobile-sim-toggle"
@@ -1042,7 +1125,7 @@ export const MobileWorkerShell: React.FC<MobileWorkerShellProps> = ({
                 >
                   <span className="inline-flex items-center gap-2">
                     <SlidersHorizontal className="w-4 h-4 text-[#0B4A7D] dark:text-sky-400" />
-                    <span>Thanh giả lập GPS &amp; Kiểm thử ({sim.simulatedTimeStr})</span>
+                    <span>Thanh giả lập GPS &amp; Kiểm thử ({nowTimeStr})</span>
                   </span>
                   {mobileSimExpanded ? (
                     <ChevronUp className="w-4 h-4 text-slate-500" />
@@ -1413,18 +1496,20 @@ export const MobileWorkerShell: React.FC<MobileWorkerShellProps> = ({
 
         {/* Desktop Companion Panel (GPS Simulator + Navigation + Role Switcher) */}
         <aside className="hidden lg:block lg:col-span-5 space-y-5">
-          <GpsSimulatorBar
-            sim={sim}
-            onChange={setSim}
-            evaluation={geofenceEval}
-            currentLat={currentCoords.lat}
-            currentLng={currentCoords.lng}
-            pendingOfflineCount={offlineQueue.length}
-            onSyncOfflineQueue={handleSyncOfflineQueue}
-            onTriggerSpeedJump={handleTriggerSpeedJump}
-            onRequestRealGps={handleCheckGeoPermission}
-            realGpsStatus={geoStatus}
-          />
+          {!LIVE_MODE && (
+            <GpsSimulatorBar
+              sim={sim}
+              onChange={setSim}
+              evaluation={geofenceEval}
+              currentLat={currentCoords.lat}
+              currentLng={currentCoords.lng}
+              pendingOfflineCount={offlineQueue.length}
+              onSyncOfflineQueue={handleSyncOfflineQueue}
+              onTriggerSpeedJump={handleTriggerSpeedJump}
+              onRequestRealGps={handleCheckGeoPermission}
+              realGpsStatus={geoStatus}
+            />
+          )}
 
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-5 space-y-3">
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">
@@ -1576,7 +1661,7 @@ export const MobileWorkerShell: React.FC<MobileWorkerShellProps> = ({
           workerName={currentUser.fullName}
           siteCode={site.code}
           slot={pendingSelfieSlot}
-          timeStr={sim.simulatedTimeStr}
+          timeStr={nowTimeStr}
           dateStr={todayDateStr}
           lat={currentCoords.lat}
           lng={currentCoords.lng}
