@@ -686,9 +686,30 @@ export async function updateWorkerRatesInFirestore(
   }
 }
 
+/**
+ * Ghi tài liệu "tạo mới hoặc cập nhật": luật Firestore bắt createdAt phải GIỮ NGUYÊN khi cập nhật,
+ * nên bản đã có phải ghi bằng updateDoc (không gửi createdAt); chưa có thì mới tạo (kèm createdAt).
+ */
+async function upsertDocWithCreatedAt(
+  collectionName: string,
+  id: string,
+  fields: Record<string, unknown>
+): Promise<void> {
+  const ref = doc(db, collectionName, id);
+  try {
+    await updateDoc(ref, { ...fields, updatedAt: serverTimestamp() });
+  } catch (error) {
+    if ((error as { code?: string })?.code === 'not-found') {
+      await setDoc(ref, { ...fields, createdAt: serverTimestamp(), updatedAt: serverTimestamp() });
+      return;
+    }
+    throw error;
+  }
+}
+
 export async function createSiteInFirestore(site: Site): Promise<void> {
   try {
-    await setDoc(doc(db, 'sites', site.id), {
+    await upsertDocWithCreatedAt('sites', site.id, {
       companyId: site.companyId,
       code: site.code,
       name: site.name,
@@ -703,11 +724,9 @@ export async function createSiteInFirestore(site: Site): Promise<void> {
       centerLng: site.centerLng,
       radiusM: site.radiusM,
       toleranceM: site.toleranceM,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `sites/${site.id}`);
+    handleFirestoreError(error, OperationType.WRITE, `sites/${site.id}`);
   }
 }
 
@@ -778,7 +797,7 @@ export async function saveSiteZoneInFirestore(zone: SiteZone): Promise<void> {
 
 export async function saveShiftTemplateInFirestore(shift: ShiftTemplate): Promise<void> {
   try {
-    await setDoc(doc(db, 'shift_templates', shift.id), {
+    await upsertDocWithCreatedAt('shift_templates', shift.id, {
       name: shift.name,
       amIn: shift.amIn,
       amOut: shift.amOut,
@@ -790,8 +809,6 @@ export async function saveShiftTemplateInFirestore(shift: ShiftTemplate): Promis
       absenceWarnWorkerMin: shift.absenceWarnWorkerMin,
       absenceAlertCommanderMin: shift.absenceAlertCommanderMin,
       absenceExplainThresholdMin: shift.absenceExplainThresholdMin,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `shift_templates/${shift.id}`);
@@ -826,7 +843,7 @@ export async function recordAttendanceEventInFirestore(evt: AttendanceEvent): Pr
 
 export async function saveWorkerProfileInFirestore(w: WorkerProfile): Promise<void> {
   try {
-    await setDoc(doc(db, 'users', w.id), {
+    await upsertDocWithCreatedAt('users', w.id, {
       ownerUid: w.ownerUid || w.id,
       employeeCode: w.employeeCode,
       fullName: w.fullName,
@@ -839,11 +856,9 @@ export async function saveWorkerProfileInFirestore(w: WorkerProfile): Promise<vo
       dailyAllowance: w.dailyAllowance,
       mustChangePin: w.mustChangePin,
       deviceBound: w.deviceBound,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, `users/${w.id}`);
+    handleFirestoreError(error, OperationType.WRITE, `users/${w.id}`);
   }
 }
 

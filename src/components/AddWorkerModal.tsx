@@ -115,7 +115,7 @@ export const AddWorkerModal: React.FC<Props> = ({ site, teams, existingWorkers, 
         <div className="p-5 grid grid-cols-2 gap-3">
           <div>
             <label htmlFor="aw-code" className={LABEL}>Mã nhân sự</label>
-            <input id="aw-code" className={FIELD} value={code} onChange={(e) => setCode(e.target.value)} placeholder="CN-101" />
+            <input id="aw-code" className={FIELD} readOnly={isEdit} title={isEdit ? 'Mã nhân sự không đổi được sau khi tạo' : undefined} value={code} onChange={(e) => setCode(e.target.value)} placeholder="CN-101" />
           </div>
           <div>
             <label htmlFor="aw-role" className={LABEL}>Vai trò</label>

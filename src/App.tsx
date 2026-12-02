@@ -444,6 +444,23 @@ export default function App() {
     return () => unsub();
   }, [hydrateFromFirestore]);
 
+  const [syncAlert, setSyncAlert] = useState<string | null>(null);
+  const [localOnlyDismissed, setLocalOnlyDismissed] = useState(false);
+  /** Ghi lên đám mây và báo lỗi cho người dùng (trước đây lỗi bị nuốt im lặng). */
+  const cloudWrite = useCallback((label: string, task: Promise<unknown>) => {
+    task.catch((err: unknown) => {
+      let reason = err instanceof Error ? err.message : String(err);
+      try {
+        const parsed = JSON.parse(reason) as { error?: string };
+        if (parsed?.error) reason = parsed.error;
+      } catch {
+        // không phải JSON
+      }
+      console.error('Cloud sync failed:', label, reason);
+      setSyncAlert(`Không đồng bộ được ${label} lên đám mây (${reason.slice(0, 160)}). Thay đổi này mới chỉ có trên máy này.`);
+    });
+  }, []);
+
   const appendAudit = useCallback(
     (action: string, entity: string, entityId: string, summary: string) => {
       if (!sessionUser) return;
@@ -693,15 +710,15 @@ export default function App() {
     );
 
     if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
-      void createSiteInFirestore(savedSite).catch(() => undefined);
+      cloudWrite('thông tin công trường', createSiteInFirestore(savedSite));
       // Bản ranh giới cũ phải chuyển DRAFT trên đám mây, nếu không sau khi tải lại sẽ có 2 bản ACTIVE.
       for (const old of siteZones) {
         if (old.siteId === siteId && old.id !== savedZone.id && old.status === 'ACTIVE') {
-          void saveSiteZoneInFirestore({ ...old, status: 'DRAFT' }).catch(() => undefined);
+          cloudWrite('ranh giới cũ', saveSiteZoneInFirestore({ ...old, status: 'DRAFT' }));
         }
       }
-      void saveSiteZoneInFirestore(savedZone).catch(() => undefined);
-      void saveShiftTemplateInFirestore(savedShift).catch(() => undefined);
+      cloudWrite('ranh giới công trường', saveSiteZoneInFirestore(savedZone));
+      cloudWrite('ca làm việc', saveShiftTemplateInFirestore(savedShift));
     }
   };
 
@@ -719,7 +736,7 @@ export default function App() {
       `Xóa (lưu trữ) công trường ${target.code} — ${target.name}. Dữ liệu chấm công cũ được giữ nguyên.`
     );
     if ((sessionUser?.authSource === 'google' || sessionUser?.authSource === 'pin') && firebaseUser) {
-      void createSiteInFirestore(archived).catch(() => undefined);
+      cloudWrite('việc xóa công trường', createSiteInFirestore(archived));
     }
     return true;
   };
@@ -755,7 +772,7 @@ export default function App() {
       `Tạo nhân sự ${worker.fullName} (${worker.employeeCode}) và cấp mã PIN đăng nhập.`
     );
     if (sessionUser?.authSource === 'google' && firebaseUser) {
-      void saveWorkerProfileInFirestore(worker).catch(() => undefined);
+      cloudWrite('hồ sơ nhân sự', saveWorkerProfileInFirestore(worker));
     }
   };
 
@@ -763,7 +780,7 @@ export default function App() {
     setWorkers((prev) => prev.map((w) => (w.id === worker.id ? worker : w)));
     appendAudit('UPDATE_WORKER', 'users', worker.id, `Sửa thông tin nhân sự ${worker.fullName} (${worker.employeeCode}).`);
     if (sessionUser?.authSource === 'google' && firebaseUser) {
-      void saveWorkerProfileInFirestore(worker).catch(() => undefined);
+      cloudWrite('thông tin nhân sự', saveWorkerProfileInFirestore(worker));
     }
   };
 
@@ -775,7 +792,7 @@ export default function App() {
     appendAudit('DELETE_WORKER', 'users', workerId, `Xóa nhân sự ${target.fullName} (${target.employeeCode}) và thu hồi PIN.`);
     if (sessionUser?.authSource === 'google' && firebaseUser) {
       // Luật Firestore không cho xóa hẳn hồ sơ: khóa hồ sơ trên đám mây.
-      void saveWorkerProfileInFirestore({ ...target, status: 'LOCKED' }).catch(() => undefined);
+      cloudWrite('việc xóa nhân sự', saveWorkerProfileInFirestore({ ...target, status: 'LOCKED' }));
     }
     return true;
   };
@@ -1895,8 +1912,34 @@ export default function App() {
     );
   }
 
+  const showLocalOnlyNotice =
+    Boolean(sessionUser) && !firebaseUser && workspaceMode === 'admin' && !localOnlyDismissed && !syncAlert;
+
   return (
     <ErrorBoundary>
+      {(syncAlert || showLocalOnlyNotice) && (
+        <div
+          role="status"
+          className={`fixed bottom-3 left-1/2 -translate-x-1/2 z-[70] max-w-[min(92vw,640px)] flex items-start gap-3 rounded-xl px-4 py-3 text-sm shadow-lg border ${
+            syncAlert
+              ? 'bg-red-50 border-red-300 text-red-900 dark:bg-red-950 dark:border-red-800 dark:text-red-100'
+              : 'bg-amber-50 border-amber-300 text-amber-900 dark:bg-amber-950 dark:border-amber-800 dark:text-amber-100'
+          }`}
+        >
+          <span>
+            {syncAlert ||
+              'Phiên đăng nhập bằng SĐT + PIN (bản demo) không có tài khoản đám mây: thay đổi chỉ lưu tạm trên trình duyệt này, tải lại trang sẽ mất. Đăng nhập "Google Cloud Admin" để đồng bộ lên hệ thống.'}
+          </span>
+          <button
+            type="button"
+            aria-label="Đóng thông báo"
+            onClick={() => (syncAlert ? setSyncAlert(null) : setLocalOnlyDismissed(true))}
+            className="shrink-0 font-bold leading-none"
+          >
+            ×
+          </button>
+        </div>
+      )}
       {!sessionUser ? (
         <AuthScreen
           onGoogleLogin={handleGoogleLogin}
