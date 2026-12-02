@@ -8,6 +8,8 @@ interface Props {
   existingWorkers: WorkerProfile[];
   onClose: () => void;
   onSubmit: (worker: WorkerProfile) => void;
+  /** Có giá trị = chế độ sửa thông tin nhân sự đã có. */
+  initial?: WorkerProfile;
 }
 
 const FIELD =
@@ -20,17 +22,21 @@ const ROLE_OPTIONS: Array<{ value: UserRole; label: string }> = [
   { value: 'ENGINEER', label: 'Kỹ sư / Giám sát' },
 ];
 
-export const AddWorkerModal: React.FC<Props> = ({ site, teams, existingWorkers, onClose, onSubmit }) => {
+export const AddWorkerModal: React.FC<Props> = ({ site, teams, existingWorkers, onClose, onSubmit, initial }) => {
+  const isEdit = Boolean(initial);
   const siteTeams = teams.filter((t) => t.siteId === site.id);
-  const [code, setCode] = useState('');
-  const [fullName, setFullName] = useState('');
-  const [phone, setPhone] = useState('');
-  const [role, setRole] = useState<UserRole>('WORKER');
-  const [teamId, setTeamId] = useState(siteTeams[0]?.id || '');
-  const [trade, setTrade] = useState('');
-  const [dailyRate, setDailyRate] = useState('');
-  const [dailyAllowance, setDailyAllowance] = useState('0');
+  const [code, setCode] = useState(initial?.employeeCode || '');
+  const [fullName, setFullName] = useState(initial?.fullName || '');
+  const [phone, setPhone] = useState(initial?.phone || '');
+  const [role, setRole] = useState<UserRole>(initial?.role || 'WORKER');
+  const [teamId, setTeamId] = useState(isEdit ? initial?.teamId || '' : siteTeams[0]?.id || '');
+  const [trade, setTrade] = useState(initial?.trade || '');
+  const [dailyRate, setDailyRate] = useState(initial ? String(initial.dailyRate) : '');
+  const [dailyAllowance, setDailyAllowance] = useState(initial ? String(initial.dailyAllowance ?? 0) : '0');
+  const [status, setStatus] = useState<'ACTIVE' | 'LOCKED'>(initial?.status || 'ACTIVE');
   const [error, setError] = useState<string | null>(null);
+  // Vai trò ngoài nhóm cấp PIN (Admin, Kế toán, Chỉ huy…) đăng nhập bằng Google: giữ nguyên, không cho đổi.
+  const roleLocked = Boolean(initial) && !ROLE_OPTIONS.some((o) => o.value === initial?.role);
 
   const submit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -45,11 +51,29 @@ export const AddWorkerModal: React.FC<Props> = ({ site, teams, existingWorkers, 
     if (!/^0\d{9}$/.test(cleanPhone)) return setError('Số điện thoại phải gồm đúng 10 chữ số, bắt đầu bằng 0.');
     if (!Number.isFinite(rate) || rate < 100000 || rate > 50000000) return setError('Đơn giá ngày công phải từ 100.000đ đến 50.000.000đ.');
     if (!Number.isFinite(allowance) || allowance < 0 || allowance > 10000000) return setError('Phụ cấp ngày không hợp lệ.');
-    if (existingWorkers.some((w) => w.employeeCode.toUpperCase() === cleanCode)) {
+    const others = existingWorkers.filter((w) => w.id !== initial?.id);
+    if (others.some((w) => w.employeeCode.toUpperCase() === cleanCode)) {
       return setError(`Mã nhân sự ${cleanCode} đã tồn tại.`);
     }
-    if (existingWorkers.some((w) => w.phone === cleanPhone)) {
+    if (others.some((w) => w.phone === cleanPhone)) {
       return setError('Số điện thoại này đã thuộc một nhân sự khác (đăng nhập chỉ bằng SĐT nên không được trùng).');
+    }
+
+    if (initial) {
+      const { teamId: _oldTeam, ...rest } = initial;
+      onSubmit({
+        ...rest,
+        employeeCode: cleanCode,
+        fullName: cleanName,
+        role,
+        ...(teamId ? { teamId } : {}),
+        trade: trade.trim() || initial.trade,
+        status,
+        dailyRate: rate,
+        dailyAllowance: allowance,
+        phone: cleanPhone,
+      });
+      return;
     }
 
     onSubmit({
@@ -75,10 +99,12 @@ export const AddWorkerModal: React.FC<Props> = ({ site, teams, existingWorkers, 
         <div className="flex items-start justify-between gap-3 p-5 border-b border-slate-200 dark:border-slate-800">
           <div>
             <h2 id="add-worker-title" className="text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
-              <UserPlus className="w-5 h-5 text-[#0B4A7D] dark:text-sky-400" /> Thêm nhân sự
+              <UserPlus className="w-5 h-5 text-[#0B4A7D] dark:text-sky-400" /> {isEdit ? 'Sửa thông tin nhân sự' : 'Thêm nhân sự'}
             </h2>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Công trường {site.code}. Hệ thống tự sinh mã PIN 6 số để nhân sự đăng nhập bằng số điện thoại.
+              {isEdit
+                ? 'Đổi số điện thoại sẽ cấp lại PIN mới cho nhân sự (PIN cũ hết hiệu lực).'
+                : `Công trường ${site.code}. Hệ thống tự sinh mã PIN 6 số để nhân sự đăng nhập bằng số điện thoại.`}
             </p>
           </div>
           <button type="button" onClick={onClose} aria-label="Đóng" className="p-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800">
@@ -93,7 +119,8 @@ export const AddWorkerModal: React.FC<Props> = ({ site, teams, existingWorkers, 
           </div>
           <div>
             <label htmlFor="aw-role" className={LABEL}>Vai trò</label>
-            <select id="aw-role" className={FIELD} value={role} onChange={(e) => setRole(e.target.value as UserRole)}>
+            <select id="aw-role" className={FIELD} value={role} disabled={roleLocked} onChange={(e) => setRole(e.target.value as UserRole)}>
+              {roleLocked && <option value={role}>{role} (đăng nhập Google)</option>}
               {ROLE_OPTIONS.map((o) => (
                 <option key={o.value} value={o.value}>{o.label}</option>
               ))}
@@ -129,6 +156,16 @@ export const AddWorkerModal: React.FC<Props> = ({ site, teams, existingWorkers, 
             <input id="aw-allow" type="number" inputMode="numeric" className={`${FIELD} font-mono`} value={dailyAllowance} onChange={(e) => setDailyAllowance(e.target.value)} />
           </div>
 
+          {isEdit && (
+            <div className="col-span-2">
+              <label htmlFor="aw-status" className={LABEL}>Trạng thái</label>
+              <select id="aw-status" className={FIELD} value={status} onChange={(e) => setStatus(e.target.value as 'ACTIVE' | 'LOCKED')}>
+                <option value="ACTIVE">Hoạt động</option>
+                <option value="LOCKED">Tạm khóa (không đăng nhập được)</option>
+              </select>
+            </div>
+          )}
+
           {error && (
             <p role="alert" className="col-span-2 text-sm text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded-lg px-3.5 py-2.5">
               {error}
@@ -141,7 +178,7 @@ export const AddWorkerModal: React.FC<Props> = ({ site, teams, existingWorkers, 
             Hủy
           </button>
           <button type="submit" className="min-h-[42px] px-4 rounded-lg bg-[#0B4A7D] text-white text-sm font-semibold hover:bg-[#083861]">
-            Tạo và cấp PIN
+            {isEdit ? 'Lưu thay đổi' : 'Tạo và cấp PIN'}
           </button>
         </div>
       </form>

@@ -42,6 +42,17 @@ export function issueDemoCredentials(
   });
 }
 
+/** PIN đang dùng của nhân sự (bản demo). Nhân sự mẫu có sẵn dùng PIN thử nghiệm chung. */
+export function getDemoPin(workerId: string): string {
+  for (const rec of store.values()) if (rec.workerId === workerId) return rec.pin;
+  return '246810';
+}
+
+/** Thu hồi PIN của nhân sự (khi xóa, hoặc trước khi đổi số điện thoại). */
+export function removeDemoCredential(workerId: string): void {
+  for (const [phone, rec] of store.entries()) if (rec.workerId === workerId) store.delete(phone);
+}
+
 export function findDemoCredential(phone: string, pin: string): DemoCredential | null {
   const rec = store.get(phone);
   return rec && rec.pin === pin ? rec : null;

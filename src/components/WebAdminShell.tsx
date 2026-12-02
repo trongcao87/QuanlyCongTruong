@@ -90,8 +90,8 @@ import {
   setWorkerCredentialActive,
   type IssuedCredential,
 } from '../lib/workerCredentials';
-import { KeyRound, UserPlus, Trash2 } from 'lucide-react';
-import { issueDemoCredentials } from '../lib/demoCredentials';
+import { KeyRound, UserPlus, Trash2, Pencil as PencilIcon, Eye as EyeIcon, EyeOff as EyeOffIcon } from 'lucide-react';
+import { issueDemoCredentials, getDemoPin, removeDemoCredential } from '../lib/demoCredentials';
 import { LiveSiteMapPanel } from './LiveSiteMapPanel';
 import { ApprovalsCenterPanel } from './ApprovalsCenterPanel';
 import { HolidaysManagerPanel } from './HolidaysManagerPanel';
@@ -150,6 +150,8 @@ interface WebAdminShellProps {
     preview: ReturnType<typeof evaluateWorkerImportRows>;
   }) => WorkerProfile[] | void;
   onCreateWorker: (worker: WorkerProfile) => void;
+  onUpdateWorker: (worker: WorkerProfile) => void;
+  onDeleteWorker: (workerId: string) => boolean;
   onUndoImportBatch: (batchId: string) => void;
   holidays: HolidayRecord[];
   onSaveHoliday: (holiday: HolidayRecord, isNew: boolean) => void;
@@ -329,6 +331,8 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
   importBatches,
   onConfirmWorkerImport,
   onCreateWorker,
+  onUpdateWorker,
+  onDeleteWorker,
   onUndoImportBatch,
   holidays,
   onSaveHoliday,
@@ -409,6 +413,8 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
     error: string | null;
   } | null>(null);
   const [credBusyId, setCredBusyId] = useState<string | null>(null);
+  const [editingWorker, setEditingWorker] = useState<WorkerProfile | null>(null);
+  const [revealPinId, setRevealPinId] = useState<string | null>(null);
   const [siteNotice, setSiteNotice] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
@@ -1473,13 +1479,14 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
                         <th className="py-3 px-4 font-semibold">Họ và tên</th>
                         <th className="py-3 px-4 font-semibold">Vai trò</th>
                         <th className="py-3 px-4 font-semibold">Tổ / Bậc thợ</th>
-                        {canSeePii && <th className="py-3 px-4 font-semibold">SĐT (PII)</th>}
+                        {canSeePii && <th className="py-3 px-4 font-semibold">SĐT đăng nhập</th>}
+                        {canManageWorkers && <th className="py-3 px-4 font-semibold">Mã PIN</th>}
                         <th className="py-3 px-4 font-semibold text-right">Đơn giá ngày</th>
                         <th className="py-3 px-4 font-semibold text-right">
                           TC {Math.round(otPolicy.weekdayMultiplier * 100)}%/h
                         </th>
                         <th className="py-3 px-4 font-semibold">Trạng thái</th>
-                        {canManageWorkers && <th className="py-3 px-4 font-semibold">Tài khoản PIN</th>}
+                        {canManageWorkers && <th className="py-3 px-4 font-semibold">Thao tác</th>}
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -1512,6 +1519,31 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
                                 {w.phone || '—'}
                               </td>
                             )}
+                            {canManageWorkers && (
+                              <td className="py-2.5 px-4 text-xs whitespace-nowrap">
+                                {roleGetsPin(w.role) ? (
+                                  <span className="inline-flex items-center gap-2 font-mono tabular-nums text-slate-700 dark:text-slate-200">
+                                    {LIVE_MODE ? (
+                                      <span title="PIN được băm, chỉ hiện một lần khi cấp. Quên PIN → bấm Cấp lại PIN.">••••••</span>
+                                    ) : (
+                                      <>
+                                        <span>{revealPinId === w.id ? getDemoPin(w.id) : '••••••'}</span>
+                                        <button
+                                          type="button"
+                                          aria-label={revealPinId === w.id ? 'Ẩn PIN' : 'Xem PIN'}
+                                          onClick={() => setRevealPinId(revealPinId === w.id ? null : w.id)}
+                                          className="text-slate-500 hover:text-slate-800 dark:hover:text-white"
+                                        >
+                                          {revealPinId === w.id ? <EyeOffIcon className="w-3.5 h-3.5" /> : <EyeIcon className="w-3.5 h-3.5" />}
+                                        </button>
+                                      </>
+                                    )}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-400">Đăng nhập Google</span>
+                                )}
+                              </td>
+                            )}
                             <td className="py-2.5 px-4 font-mono tabular-nums text-right font-medium text-slate-900 dark:text-white whitespace-nowrap">
                               {w.dailyRate.toLocaleString('vi-VN')}đ
                             </td>
@@ -1532,7 +1564,7 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
                             {canManageWorkers && (
                               <td className="py-2.5 px-4 text-xs whitespace-nowrap">
                                 {roleGetsPin(w.role) ? (
-                                  <div className="flex items-center gap-3">
+                                  <div className="inline-flex items-center gap-3 mr-3 align-middle">
                                     <button
                                       type="button"
                                       disabled={credBusyId === w.id}
@@ -1568,9 +1600,32 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
                                       <Smartphone className="w-3.5 h-3.5" /> Mở khóa máy
                                     </button>
                                   </div>
-                                ) : (
-                                  <span className="text-slate-400">Đăng nhập Google</span>
-                                )}
+                                ) : null}
+                                <button
+                                  type="button"
+                                  data-testid={`edit-worker-${w.employeeCode}`}
+                                  onClick={() => setEditingWorker(w)}
+                                  className="inline-flex items-center gap-1 mr-3 align-middle font-semibold text-[#0B4A7D] dark:text-sky-300 hover:underline"
+                                >
+                                  <PencilIcon className="w-3.5 h-3.5" /> Sửa
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid={`delete-worker-${w.employeeCode}`}
+                                  disabled={w.id === currentUser.uid}
+                                  title={w.id === currentUser.uid ? 'Không thể xóa chính tài khoản đang đăng nhập' : undefined}
+                                  onClick={() => {
+                                    if (!window.confirm(`Xóa nhân sự ${w.fullName} (${w.employeeCode})? PIN sẽ bị thu hồi; lịch sử chấm công đã ghi vẫn được giữ.`)) return;
+                                    if (onDeleteWorker(w.id)) {
+                                      if (!LIVE_MODE) removeDemoCredential(w.id);
+                                      else void setWorkerCredentialActive(w.id, false).catch(() => undefined);
+                                      setWorkerNotice(`Đã xóa nhân sự ${w.fullName} (${w.employeeCode}).`);
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 align-middle font-semibold text-red-700 dark:text-red-400 hover:underline disabled:opacity-40 disabled:no-underline"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" /> Xóa
+                                </button>
                               </td>
                             )}
                           </tr>
@@ -1578,7 +1633,7 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
                       })}
                       {filteredWorkers.length === 0 && (
                         <tr>
-                          <td colSpan={(canSeePii ? 8 : 7) + (canManageWorkers ? 1 : 0)} className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+                          <td colSpan={(canSeePii ? 8 : 7) + (canManageWorkers ? 2 : 0)} className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
                             Không tìm thấy nhân sự phù hợp với bộ lọc hiện tại.
                           </td>
                         </tr>
@@ -1937,6 +1992,31 @@ export const WebAdminShell: React.FC<WebAdminShellProps> = ({
             setShowAddWorkerModal(false);
             setWorkerNotice(`Đã thêm nhân sự ${worker.fullName} (${worker.employeeCode}).`);
             void issuePinsAndShow([worker], `Phiếu tài khoản — ${worker.fullName}`);
+          }}
+        />
+      )}
+
+      {/* SỬA THÔNG TIN NHÂN SỰ */}
+      {editingWorker && activeSite && (
+        <AddWorkerModal
+          site={activeSite}
+          teams={teams}
+          existingWorkers={workers}
+          initial={editingWorker}
+          onClose={() => setEditingWorker(null)}
+          onSubmit={(worker) => {
+            const old = editingWorker;
+            onUpdateWorker(worker);
+            setEditingWorker(null);
+            setWorkerNotice(`Đã cập nhật thông tin ${worker.fullName} (${worker.employeeCode}).`);
+            if (roleGetsPin(worker.role) && old.phone !== worker.phone) {
+              // Đổi SĐT đăng nhập → thu hồi PIN cũ và cấp PIN mới.
+              if (!LIVE_MODE) removeDemoCredential(worker.id);
+              void issuePinsAndShow([worker], `Phiếu tài khoản — ${worker.fullName}`, true);
+            }
+            if (LIVE_MODE && old.status !== worker.status) {
+              void setWorkerCredentialActive(worker.id, worker.status === 'ACTIVE').catch(() => undefined);
+            }
           }}
         />
       )}

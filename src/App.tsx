@@ -752,6 +752,27 @@ export default function App() {
     }
   };
 
+  const handleUpdateWorker = (worker: WorkerProfile) => {
+    setWorkers((prev) => prev.map((w) => (w.id === worker.id ? worker : w)));
+    appendAudit('UPDATE_WORKER', 'users', worker.id, `Sửa thông tin nhân sự ${worker.fullName} (${worker.employeeCode}).`);
+    if (sessionUser?.authSource === 'google' && firebaseUser) {
+      void saveWorkerProfileInFirestore(worker).catch(() => undefined);
+    }
+  };
+
+  /** Xóa nhân sự khỏi danh sách; lịch sử chấm công đã ghi vẫn giữ (lưu tên tại thời điểm chấm). */
+  const handleDeleteWorker = (workerId: string): boolean => {
+    const target = workers.find((w) => w.id === workerId);
+    if (!target || target.id === sessionUser?.uid) return false;
+    setWorkers((prev) => prev.filter((w) => w.id !== workerId));
+    appendAudit('DELETE_WORKER', 'users', workerId, `Xóa nhân sự ${target.fullName} (${target.employeeCode}) và thu hồi PIN.`);
+    if (sessionUser?.authSource === 'google' && firebaseUser) {
+      // Luật Firestore không cho xóa hẳn hồ sơ: khóa hồ sơ trên đám mây.
+      void saveWorkerProfileInFirestore({ ...target, status: 'LOCKED' }).catch(() => undefined);
+    }
+    return true;
+  };
+
   const handleConfirmWorkerImport = (payload: {
     siteId: string;
     fileName: string;
@@ -1948,6 +1969,8 @@ export default function App() {
           importBatches={importBatches}
           onConfirmWorkerImport={handleConfirmWorkerImport}
           onCreateWorker={handleCreateWorker}
+          onUpdateWorker={handleUpdateWorker}
+          onDeleteWorker={handleDeleteWorker}
           onUndoImportBatch={handleUndoImportBatch}
           holidays={holidays}
           onSaveHoliday={handleSaveHoliday}
